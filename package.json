@@ -1,6 +1,6 @@
 {
     "name": "amiudmodz",
-    "version": "5.0.0",
+    "version": "5.0.4",
     "description": "WhatsApp Baileys mod Powered by UDMODZ",
     "keywords": [
         "whatsapp",
@@ -97,6 +97,12 @@
         }
     },
     "packageManager": "yarn@1.22.19",
+    "resolutions": {
+        "entities": "latest"
+    },
+    "overrides": {
+        "entities": "latest"
+    },
     "engines": {
         "node": ">=20.0.0"
     }
