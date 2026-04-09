@@ -1,3 +1,4 @@
 # No node_modules to ignore - we're not including them!
 *.log
 .DS_Store
+/node_modules
