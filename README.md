@@ -1,0 +1,130 @@
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:4000ff,50:7c3aed,100:00d4ff&height=220&section=header&text=Baileys%20-%20UDMODZ&fontSize=52&fontColor=ffffff&animation=fadeIn&fontAlignY=35&desc=⚡%20Lightweight%20WhatsApp%20Web%20API&descAlignY=55&descSize=18" width="100%"/>
+
+<br/>
+
+[![Node.js](https://img.shields.io/badge/Node.js-≥20-339933?style=for-the-badge&logo=nodedotjs&logoColor=white)](https://nodejs.org)
+[![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![WhatsApp](https://img.shields.io/badge/WhatsApp-API-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](https://web.whatsapp.com)
+
+[![npm version](https://img.shields.io/npm/v/amiudmodz?style=for-the-badge&color=7c3aed&logoColor=white)](https://www.npmjs.com/package/amiudmodz)
+[![License](https://img.shields.io/badge/License-MIT-00d4ff?style=for-the-badge&logoColor=white)](https://github.com/udmodz0)
+[![Status](https://img.shields.io/badge/Status-Active-00ff88?style=for-the-badge&logoColor=white)](https://github.com/udmodz0)
+
+<br/>
+
+```text
+██╗░░░██╗██████╗░███╗░░░███╗░█████╗░██████╗░███████╗
+██║░░░██║██╔══██╗████╗░████║██╔══██╗██╔══██╗╚════██║
+██║░░░██║██║░░██║██╔████╔██║██║░░██║██║░░██║░░███╔═╝
+██║░░░██║██║░░██║██║╚██╔╝██║██║░░██║██║░░██║██╔══╝░░
+╚██████╔╝██████╔╝██║░╚═╝░██║╚█████╔╝██████╔╝███████╗
+░╚═════╝░╚═════╝░╚═╝░░░░░╚═╝░╚════╝░╚═════╝░╚══════╝
+```
+
+</div>
+
+---
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6edaec5c.gif" width="100%">
+
+## <img src="https://media.giphy.com/media/iY8CRBdQXODJSCERIr/giphy.gif" width="30"> &nbsp;About
+
+> **Baileys (UDMODZ Edition)** is a lightweight, high-performance WhatsApp Web API library (published as `amiudmodz`). It implements the complete WhatsApp Web socket protocol and enables developers to build custom and powerful WhatsApp bots via Node.js limitlessly. Both authentication types (Pairing Code and QR Code) are natively supported.
+
+<div align="center">
+
+| 🧩 Feature | 📝 Description |
+|:---:|:---|
+| 📡 **Socket Protocol** | Communicates over fast native WebSockets |
+| 🛡️ **End-to-End Encryption** | Fully implements Signal protocol for security |
+| 📱 **Multi-Device Support** | Support for WA Web Multi-Device seamlessly |
+| ⚡ **Lightweight** | Needs very low resources compared to Puppeteer |
+| 📂 **Media Handling** | Download & upload images, videos, audio, documents |
+| 🔑 **Pairing Code** | Easy device linking through Pairing Codes |
+
+</div>
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6edaec5c.gif" width="100%">
+
+## 🚀 Installation & Usage
+
+<details>
+<summary><b>📦 1. Install using NPM</b></summary>
+<br/>
+
+```bash
+npm install amiudmodz
+```
+</details>
+
+<details>
+<summary><b>💻 2. Basic Example</b></summary>
+<br/>
+
+```typescript
+import makeWASocket, { useMultiFileAuthState } from 'amiudmodz'
+
+async function connectToWhatsApp () {
+    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys')
+    
+    // Connect to WA Socket
+    const sock = makeWASocket({
+        printQRInTerminal: true,
+        auth: state
+    })
+    
+    // Save creds when updated
+    sock.ev.on('creds.update', saveCreds)
+    
+    // Receive messages
+    sock.ev.on('messages.upsert', async m => {
+        console.log(JSON.stringify(m, undefined, 2))
+        
+        console.log('replying to', m.messages[0].key.remoteJid)
+        await sock.sendMessage(m.messages[0].key.remoteJid!, { text: 'Hello there!' })
+    })
+}
+
+connectToWhatsApp()
+```
+</details>
+
+<img src="https://user-images.githubusercontent.com/73097560/115834477-dbab4500-a447-11eb-908a-139a6edaec5c.gif" width="100%">
+
+<div align="center">
+
+## 👨‍💻 Creator
+
+<a href="https://github.com/udmodz0">
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=700&size=28&duration=2500&pause=800&color=7C3AED&center=true&vCenter=true&repeat=true&width=300&height=50&lines=UDMODZ0" alt="UDMODZ0" />
+</a>
+
+<br/>
+
+<a href="https://github.com/udmodz0">
+  <img src="https://img.shields.io/badge/GitHub-udmodz0-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub"/>
+</a>
+
+<br/><br/>
+
+<img src="https://capsule-render.vercel.app/api?type=shark&color=0:4000ff,50:7c3aed,100:00d4ff&height=40&section=footer" width="100%"/>
+
+### ⭐ Star this repo if you found it useful!
+
+<br/>
+
+> 🚫 **This package is provided as-is.**
+> 
+> Made with 💜 by **UDMODZ0**
+
+<br/>
+
+<img src="https://github-readme-activity-graph.vercel.app/graph?username=udmodz0&theme=tokyo-night&hide_border=true&area=true&custom_title=UDMODZ0%20Contribution%20Graph" width="95%"/>
+
+<br/>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:4000ff,50:7c3aed,100:00d4ff&height=120&section=footer&animation=twinkling" width="100%"/>
+
+</div>
