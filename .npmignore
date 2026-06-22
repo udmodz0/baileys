@@ -1,0 +1,13 @@
+# Exclude development files from npm package
+src/
+package-lock.json
+tsconfig.json
+tsconfig.build.json
+eslint.config.mts
+.git/
+.gitignore
+.vscode/
+.idea/
+*.log
+.eslintcache
+.tmp

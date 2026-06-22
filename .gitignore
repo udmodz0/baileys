@@ -1,4 +1,11 @@
-# No node_modules to ignore - we're not including them!
+node_modules/
+lib/
 *.log
-.DS_Store
-/node_modules
+.eslintcache
+.tmp
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.idea/
+.vscode/
+package-lock.json
