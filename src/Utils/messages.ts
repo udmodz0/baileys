@@ -440,9 +440,34 @@ export const generateWAMessageContent = async (
 		msg.code ||
 		msg.table
 	) {
+		const submessages: proto.IAIRichResponseSubMessage[] = []
 		let fallbackText = msg.text || ''
 
+		if (msg.text) {
+			submessages.push({
+				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_TEXT,
+				messageText: msg.text
+			})
+		}
+
+		if (msg.richResponse) {
+			if (msg.richResponse.submessages) {
+				submessages.push(...msg.richResponse.submessages)
+			}
+		}
 		if (msg.code) {
+			submessages.push({
+				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_CODE,
+				codeMetadata: {
+					codeLanguage: msg.codeLanguage || 'python',
+					codeBlocks: [
+						{
+							highlightType: proto.AIRichResponseCodeMetadata.AIRichResponseCodeHighlightType.AI_RICH_RESPONSE_CODE_HIGHLIGHT_DEFAULT,
+							codeContent: msg.code
+						}
+					]
+				}
+			})
 			const lang = msg.codeLanguage || ''
 			if (fallbackText) {
 				fallbackText += '\n\n'
@@ -450,6 +475,16 @@ export const generateWAMessageContent = async (
 			fallbackText += `\`\`\`${lang}\n${msg.code}\n\`\`\``
 		}
 		if (msg.table) {
+			submessages.push({
+				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_TABLE,
+				tableMetadata: {
+					title: msg.tableTitle,
+					rows: msg.table.map((row: any) => ({
+						items: row.items,
+						isHeading: !!row.isHeading
+					}))
+				}
+			})
 			if (fallbackText) {
 				fallbackText += '\n\n'
 			}
@@ -461,6 +496,25 @@ export const generateWAMessageContent = async (
 
 		m.extendedTextMessage = {
 			text: fallbackText
+		}
+
+		m.richResponseMessage = WAProto.AIRichResponseMessage.create({
+			messageType: proto.AIRichResponseMessageType.AI_RICH_RESPONSE_TYPE_STANDARD,
+			submessages
+		})
+
+		m.messageContextInfo = {
+			botMetadata: {
+				capabilityMetadata: {
+					capabilities: [
+						proto.BotCapabilityMetadata.BotCapabilityType.PROGRESS_INDICATOR,
+						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_HEADING,
+						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_NESTED_LIST,
+						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_TABLE,
+						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_CODE
+					]
+				}
+			}
 		}
 	} else if (hasNonNullishProperty(message, 'text')) {
 		const extContent = { text: message.text } as WATextMessage
