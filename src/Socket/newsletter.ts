@@ -1,8 +1,9 @@
 import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types'
 import type { NewsletterMetadata, NewsletterUpdate } from '../Types'
 import { QueryIds, XWAPaths } from '../Types'
+import { proto } from '../../WAProto/index.js'
 import { generateProfilePicture } from '../Utils/messages-media'
-import { getBinaryNodeChild } from '../WABinary'
+import { getBinaryNodeChild, getBinaryNodeChildren, S_WHATSAPP_NET } from '../WABinary'
 import { makeGroupsSocket } from './groups'
 import { executeWMexQuery as genericExecuteWMexQuery } from './mex'
 
@@ -94,6 +95,14 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 			)
 		},
 
+		newsletterSubscribed: async () => {
+			return executeWMexQuery(
+				{},
+				QueryIds.SUBSCRIBED,
+				XWAPaths.xwa2_newsletter_subscribed
+			)
+		},
+
 		newsletterMetadata: async (type: 'invite' | 'jid', key: string) => {
 			const variables = {
 				fetch_creation_time: true,
@@ -160,16 +169,18 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 			})
 		},
 
-		newsletterFetchMessages: async (jid: string, count: number, since: number, after: number) => {
-			const messageUpdateAttrs: { count: string; since?: string; after?: string } = {
-				count: count.toString()
+		newsletterFetchMessages: async (type: 'jid' | 'key', key: string, count: number, after?: number, before?: number) => {
+			const messagesAttrs: { count: string; type: string; jid?: string; key?: string; after?: string; before?: string } = {
+				count: count.toString(),
+				type,
+				[type === 'jid' ? 'jid' : 'key']: key
 			}
-			if (typeof since === 'number') {
-				messageUpdateAttrs.since = since.toString()
+			if (after) {
+				messagesAttrs.after = after.toString()
 			}
 
-			if (after) {
-				messageUpdateAttrs.after = after.toString()
+			if (before) {
+				messagesAttrs.before = before.toString()
 			}
 
 			const result = await query({
@@ -178,16 +189,51 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 					id: generateMessageTag(),
 					type: 'get',
 					xmlns: 'newsletter',
-					to: jid
+					to: S_WHATSAPP_NET
 				},
 				content: [
 					{
-						tag: 'message_updates',
-						attrs: messageUpdateAttrs
+						tag: 'messages',
+						attrs: messagesAttrs
 					}
 				]
 			})
-			return result
+
+			const messagesNode = getBinaryNodeChild(result, 'messages')
+			if (!messagesNode) {
+				return []
+			}
+
+			const newsletterJid = messagesNode.attrs.jid || (type === 'jid' ? key : undefined)
+			const messages: proto.IWebMessageInfo[] = []
+			for (const child of getBinaryNodeChildren(messagesNode, 'message')) {
+				const plaintextNode = getBinaryNodeChild(child, 'plaintext')
+				if (!plaintextNode?.content) {
+					continue
+				}
+
+				try {
+					const contentBuf = typeof plaintextNode.content === 'string'
+						? Buffer.from(plaintextNode.content, 'binary')
+						: Buffer.from(plaintextNode.content as Buffer | Uint8Array)
+					const messageProto = proto.Message.decode(contentBuf).toJSON()
+					const fullMessage = proto.WebMessageInfo.fromObject({
+						key: {
+							remoteJid: newsletterJid,
+							id: child.attrs.id || child.attrs.server_id,
+							server_id: child.attrs.server_id,
+							fromMe: false
+						},
+						message: messageProto,
+						messageTimestamp: child.attrs.t ? +child.attrs.t : undefined
+					}).toJSON()
+					messages.push(fullMessage)
+				} catch (error) {
+					config.logger.error({ error }, 'Failed to decode newsletter message')
+				}
+			}
+
+			return messages
 		},
 
 		subscribeNewsletterUpdates: async (jid: string): Promise<{ duration: string } | null> => {

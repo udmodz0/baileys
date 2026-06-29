@@ -11,3 +11,4 @@ eslint.config.mts
 *.log
 .eslintcache
 .tmp
+dnuzi-baileys-0.0.7

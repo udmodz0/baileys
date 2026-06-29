@@ -2,6 +2,7 @@ import { Boom } from '@hapi/boom'
 import { randomBytes } from 'crypto'
 import { promises as fs } from 'fs'
 import { type Transform } from 'stream'
+import { zip } from 'fflate'
 import { proto } from '../../WAProto/index.js'
 import {
 	CALL_AUDIO_PREFIX,
@@ -9,7 +10,9 @@ import {
 	MEDIA_KEYS,
 	type MediaType,
 	URL_REGEX,
-	WA_DEFAULT_EPHEMERAL
+	WA_DEFAULT_EPHEMERAL,
+	DONATE_URL,
+	LIBRARY_NAME
 } from '../Defaults'
 import type {
 	AnyMediaMessageContent,
@@ -26,8 +29,17 @@ import type {
 	WAMessageKey,
 	WATextMessage
 } from '../Types'
-import { WAMessageStatus, WAProto } from '../Types'
-import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser } from '../WABinary'
+import {
+	AssociationType,
+	ButtonHeaderType,
+	ButtonType,
+	CarouselCardType,
+	ListType,
+	ProtocolType,
+	WAMessageStatus,
+	WAProto
+} from '../Types'
+import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser, isPnUser, isLidUser } from '../WABinary'
 import { sha256 } from './crypto'
 import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics'
 import type { ILogger } from './logger'
@@ -38,9 +50,13 @@ import {
 	getAudioDuration,
 	getAudioWaveform,
 	getRawMediaUploadData,
+	getImageProcessingLibrary,
+	getStream,
+	toBuffer,
 	type MediaDownloadOptions
 } from './messages-media'
 import { shouldIncludeReportingToken } from './reporting-utils'
+import { prepareRichResponseMessage } from './rich-message-utils'
 
 type ExtractByKey<T, K extends PropertyKey> = T extends Record<K, any> ? T : never
 type RequireKey<T, K extends keyof T> = T & {
@@ -425,103 +441,419 @@ export const hasNonNullishProperty = <K extends PropertyKey>(
 	)
 }
 
-function hasOptionalProperty<T, K extends PropertyKey>(obj: T, key: K): obj is WithKey<T, K> {
+export const hasOptionalProperty = <T, K extends PropertyKey>(obj: T, key: K): obj is WithKey<T, K> => {
 	return typeof obj === 'object' && obj !== null && key in obj && (obj as any)[key] !== null
+}
+
+const CONCURRENCY_LIMIT = 10
+
+const isAnimatedWebP = (buffer: Buffer): boolean => {
+	if (
+		buffer.length < 12 ||
+		buffer[0] !== 0x52 ||
+		buffer[1] !== 0x49 ||
+		buffer[2] !== 0x46 ||
+		buffer[3] !== 0x46 ||
+		buffer[8] !== 0x57 ||
+		buffer[9] !== 0x45 ||
+		buffer[10] !== 0x42 ||
+		buffer[11] !== 0x50
+	) {
+		return false
+	}
+
+	let offset = 12
+	while (offset < buffer.length - 8) {
+		const chunkFourCC = buffer.toString('ascii', offset, offset + 4)
+		const chunkSize = buffer.readUInt32LE(offset + 4)
+		if (chunkFourCC === 'VP8X') {
+			const flagsOffset = offset + 8
+			if (flagsOffset < buffer.length) {
+				const flags = buffer[flagsOffset]
+				if (flags !== undefined && flags & 0x02) {
+					return true
+				}
+			}
+		} else if (chunkFourCC === 'ANIM' || chunkFourCC === 'ANMF') {
+			return true
+		}
+		offset += 8 + chunkSize + (chunkSize % 2)
+	}
+	return false
+}
+
+const isWebPBuffer = (buffer: Buffer): boolean => {
+	return (
+		buffer.length >= 12 &&
+		buffer[0] === 0x52 &&
+		buffer[1] === 0x49 &&
+		buffer[2] === 0x46 &&
+		buffer[3] === 0x46 &&
+		buffer[8] === 0x57 &&
+		buffer[9] === 0x45 &&
+		buffer[10] === 0x42 &&
+		buffer[11] === 0x50
+	)
+}
+
+async function prepareProductMessage(message: any, options: MessageContentGenerationOptions) {
+	if (!message.businessOwnerJid) {
+		throw new Boom('"businessOwnerJid" is missing from the content', { statusCode: 400 })
+	}
+	const { imageMessage } = await prepareWAMessageMedia({ image: message.image || message.product.productImage }, options)
+	const content = {
+		...message,
+		product: {
+			currencyCode: 'IDR',
+			priceAmount1000: 1000,
+			title: LIBRARY_NAME,
+			...message.product,
+			productImage: imageMessage
+		}
+	}
+	delete content.image
+	return content
+}
+
+async function prepareStickerPackMessage(message: any, options: MessageContentGenerationOptions) {
+	const { cover, stickers = [], name = '📦 Sticker Pack', publisher = 'baileys', description = 'baileys' } = message
+	if (stickers.length > 60) {
+		throw new Boom('Sticker pack exceeds the maximum limit of 60 stickers', { statusCode: 400 })
+	}
+	if (stickers.length === 0) {
+		throw new Boom('Sticker pack must contain at least one sticker', { statusCode: 400 })
+	}
+	if (!cover) {
+		throw new Boom('Sticker pack must contain a cover', { statusCode: 400 })
+	}
+	const logger = options.logger
+
+	let cacheableKey: string | false = false
+	if (Array.isArray(stickers) && stickers.length && options.mediaCache) {
+		const urls: string[] = []
+		for (let i = 0; i < stickers.length; i++) {
+			const data = stickers[i].data
+			if (typeof data === 'object' && data?.url) {
+				urls.push(data.url)
+			}
+		}
+		if (urls.length > 0) {
+			cacheableKey = 'sticker:' + urls.join('@')
+		}
+	}
+
+	if (cacheableKey) {
+		const mediaBuff = await options.mediaCache!.get<Buffer>(cacheableKey)
+		if (mediaBuff) {
+			logger?.debug({ cacheableKey }, 'got media cache hit')
+			return proto.Message.StickerPackMessage.decode(mediaBuff)
+		}
+	}
+
+	const lib = await getImageProcessingLibrary()
+	const hasSharp = 'sharp' in lib && !!lib.sharp?.default
+	const hasImage = 'image' in lib && !!lib.image?.Transformer
+	const hasJimp = 'jimp' in lib && !!lib.jimp?.Jimp
+	if (!hasSharp && !hasImage) {
+		throw new Boom('No image processing library (sharp or @napi-rs/image) available for converting sticker to WebP.')
+	}
+
+	const stickerPackIdValue = generateMessageIDV2()
+	const stickerData: any = {}
+	const stickerMetadata = new Array(stickers.length)
+
+	for (let i = 0; i < stickers.length; i += CONCURRENCY_LIMIT) {
+		const promises: Promise<void>[] = []
+		const chunkEnd = Math.min(i + CONCURRENCY_LIMIT, stickers.length)
+		for (let j = i; j < chunkEnd; j++) {
+			promises.push((async (index) => {
+				const sticker = stickers[index]
+				const { stream } = await getStream(sticker.data)
+				const buffer = await toBuffer(stream)
+				let webpBuffer: Buffer
+				let isAnimated = false
+
+				if (isWebPBuffer(buffer)) {
+					webpBuffer = buffer
+					isAnimated = isAnimatedWebP(buffer)
+				} else if (hasSharp) {
+					webpBuffer = await lib.sharp.default(buffer)
+						.resize(512, 512, { fit: 'inside' })
+						.webp({ quality: 80 })
+						.toBuffer()
+				} else {
+					webpBuffer = await new lib.image.Transformer(buffer)
+						.resize(512, 512)
+						.webp(80)
+				}
+
+				if (webpBuffer.length > 1024 * 1024) {
+					throw new Boom(`Sticker at index ${index} exceeds the 1MB size limit`, { statusCode: 400 })
+				}
+
+				const hash = sha256(webpBuffer).toString('base64').replace(/\//g, '-')
+				const fileName = `${hash}.webp`
+				stickerData[fileName] = [new Uint8Array(webpBuffer), { level: 0 }]
+				stickerMetadata[index] = {
+					fileName,
+					mimetype: 'image/webp',
+					isAnimated,
+					emojis: sticker.emojis || ['✨'],
+					accessibilityLabel: sticker.accessibilityLabel || '‎'
+				}
+			})(j))
+		}
+		await Promise.all(promises)
+	}
+
+	const trayIconFileName = `${stickerPackIdValue}.webp`
+	const { stream: coverStream } = await getStream(cover)
+	const coverBuffer = await toBuffer(coverStream)
+	let coverWebpBuffer: Buffer
+	if (isWebPBuffer(coverBuffer)) {
+		coverWebpBuffer = coverBuffer
+	} else if (hasSharp) {
+		coverWebpBuffer = await lib.sharp.default(coverBuffer)
+			.resize(512, 512, { fit: 'inside' })
+			.webp({ quality: 80 })
+			.toBuffer()
+	} else {
+		coverWebpBuffer = await new lib.image.Transformer(coverBuffer)
+			.resize(512, 512)
+			.webp(80)
+	}
+
+	stickerData[trayIconFileName] = [new Uint8Array(coverWebpBuffer), { level: 0 }]
+
+	const zipBuffer = await new Promise<Buffer>((resolve, reject) => {
+		zip(stickerData, (error: any, data: any) => error ? reject(error) : resolve(Buffer.from(data)))
+	})
+
+	const stickerPackUpload = await encryptedStream(zipBuffer, 'sticker-pack' as any, {
+		logger,
+		opts: options.options
+	})
+
+	let stickerPackUploadResult: any
+	try {
+		stickerPackUploadResult = await options.upload(stickerPackUpload.encFilePath, {
+			fileEncSha256B64: stickerPackUpload.fileEncSha256.toString('base64'),
+			mediaType: 'sticker-pack' as any,
+			timeoutMs: options.mediaUploadTimeoutMs
+		})
+	} finally {
+		fs.unlink(stickerPackUpload.encFilePath).catch(() => logger?.warn('failed to remove tmp file'))
+	}
+
+	const obj: any = {
+		name,
+		publisher,
+		stickerPackId: stickerPackIdValue,
+		packDescription: description,
+		stickerPackOrigin: proto.Message.StickerPackMessage.StickerPackOrigin.USER_CREATED,
+		stickerPackSize: zipBuffer.length,
+		stickers: stickerMetadata,
+		fileSha256: stickerPackUpload.fileSha256,
+		fileEncSha256: stickerPackUpload.fileEncSha256,
+		mediaKey: stickerPackUpload.mediaKey,
+		directPath: stickerPackUploadResult.directPath,
+		fileLength: stickerPackUpload.fileLength,
+		mediaKeyTimestamp: unixTimestampSeconds(),
+		trayIconFileName
+	}
+
+	try {
+		let thumbnailBuffer: Buffer
+		if (hasSharp) {
+			thumbnailBuffer = await lib.sharp.default(coverBuffer).resize(252, 252).jpeg().toBuffer()
+		} else if (hasImage) {
+			thumbnailBuffer = await new lib.image.Transformer(coverBuffer).resize(252, 252).jpeg()
+		} else if (hasJimp) {
+			const jimpImage = await lib.jimp.Jimp.read(coverBuffer)
+			thumbnailBuffer = await jimpImage.resize({ w: 252, h: 252 }).getBuffer('image/jpeg')
+		} else {
+			throw new Error('No image processing library available for thumbnail generation')
+		}
+
+		if (!thumbnailBuffer || thumbnailBuffer.length === 0) {
+			throw new Error('Failed to generate thumbnail buffer')
+		}
+
+		const thumbUpload = await encryptedStream(thumbnailBuffer, 'thumbnail-sticker-pack' as any, {
+			logger,
+			opts: options.options,
+			mediaKey: stickerPackUpload.mediaKey
+		} as any)
+
+		let thumbUploadResult: any
+		try {
+			thumbUploadResult = await options.upload(thumbUpload.encFilePath, {
+				fileEncSha256B64: thumbUpload.fileEncSha256.toString('base64'),
+				mediaType: 'thumbnail-sticker-pack' as any,
+				timeoutMs: options.mediaUploadTimeoutMs
+			})
+		} finally {
+			fs.unlink(thumbUpload.encFilePath).catch(() => logger?.warn('failed to remove tmp file'))
+		}
+
+		Object.assign(obj, {
+			thumbnailDirectPath: thumbUploadResult.directPath,
+			thumbnailSha256: thumbUpload.fileSha256,
+			thumbnailEncSha256: thumbUpload.fileEncSha256,
+			thumbnailHeight: 252,
+			thumbnailWidth: 252,
+			imageDataHash: sha256(thumbnailBuffer).toString('base64')
+		})
+	} catch (error) {
+		logger?.warn(`Thumbnail generation failed: ${error}`)
+	}
+
+	if (cacheableKey) {
+		logger?.debug({ cacheableKey }, 'set cache (background)')
+		options.mediaCache!.set(cacheableKey, WAProto.Message.StickerPackMessage.encode(obj).finish())
+	}
+
+	return WAProto.Message.StickerPackMessage.fromObject(obj)
+}
+
+function prepareNativeFlowButtons(message: any) {
+	const buttons = message.nativeFlow
+	const isButtonsFieldArray = Array.isArray(buttons)
+	const correctedField = isButtonsFieldArray ? buttons : buttons.buttons
+	const messageParamsJson = {}
+
+	if (hasOptionalProperty(message, 'offerText') && !!message.offerText) {
+		Object.assign(messageParamsJson, {
+			limited_time_offer: {
+				text: message.offerText || LIBRARY_NAME,
+				url: message.offerUrl || DONATE_URL,
+				copy_code: message.offerCode,
+				expiration_time: message.offerExpiration
+			}
+		})
+	}
+
+	if (hasOptionalProperty(message, 'optionText') && !!message.optionText) {
+		Object.assign(messageParamsJson, {
+			bottom_sheet: {
+				in_thread_buttons_limit: 1,
+				divider_indices: Array.from({ length: correctedField.length }, (_, index) => index),
+				list_title: message.optionTitle || '📄 Select Options',
+				button_title: message.optionText
+			}
+		})
+	}
+
+	return {
+		buttons: correctedField.map((button: any) => {
+			const buttonText = button.text || button.buttonText
+			const buttonIcon = button.icon?.toUpperCase()
+			if (hasOptionalProperty(button, 'id') && !!button.id) {
+				return {
+					name: 'quick_reply',
+					buttonParamsJson: JSON.stringify({
+						display_text: buttonText || '👉🏻 Click',
+						id: button.id,
+						icon: buttonIcon
+					})
+				}
+			} else if (hasOptionalProperty(button, 'copy') && !!button.copy) {
+				return {
+					name: 'cta_copy',
+					buttonParamsJson: JSON.stringify({
+						display_text: buttonText || '📋 Copy',
+						copy_code: button.copy,
+						icon: buttonIcon
+					})
+				}
+			} else if (hasOptionalProperty(button, 'url') && !!button.url) {
+				return {
+					name: 'cta_url',
+					buttonParamsJson: JSON.stringify({
+						display_text: buttonText || '🌐 Visit',
+						url: button.url,
+						merchant_url: button.url,
+						webview_interaction: button.useWebview,
+						icon: buttonIcon
+					})
+				}
+			} else if (hasOptionalProperty(button, 'call') && !!button.call) {
+				return {
+					name: 'cta_call',
+					buttonParamsJson: JSON.stringify({
+						display_text: buttonText || '📞 Call',
+						phone_number: button.call,
+						icon: buttonIcon
+					})
+				}
+			} else if (hasOptionalProperty(button, 'sections') && !!button.sections) {
+				return {
+					name: 'single_select',
+					buttonParamsJson: JSON.stringify({
+						title: buttonText || '📋 Select',
+						sections: button.sections,
+						icon: buttonIcon
+					})
+				}
+			}
+			return button
+		}),
+		messageParamsJson: JSON.stringify(messageParamsJson),
+		messageVersion: 3
+	}
+}
+
+export const hasValidAlbumMedia = (message: any) => {
+	return message.imageMessage || message.videoMessage
+}
+
+export const hasValidInteractiveHeader = (message: any) => {
+	return (
+		message.imageMessage ||
+		message.videoMessage ||
+		message.documentMessage ||
+		message.productMessage ||
+		message.locationMessage
+	)
+}
+
+export const hasValidCarouselHeader = (message: any) => {
+	return message.imageMessage || message.videoMessage || message.productMessage
+}
+
+const hasProp = (obj: any, key: string): boolean => {
+	return obj && typeof obj === 'object' && key in obj && obj[key] !== null && obj[key] !== undefined
+}
+
+const hasOptProp = (obj: any, key: string): boolean => {
+	return obj && typeof obj === 'object' && key in obj && obj[key] !== null
 }
 
 export const generateWAMessageContent = async (
 	message: AnyMessageContent,
 	options: MessageContentGenerationOptions
-) => {
-	let m: WAMessageContent = {}
+): Promise<proto.IMessage> => {
 	const msg = message as any
-	if (
-		msg.richResponse ||
-		msg.code ||
-		msg.table
+	let m: WAMessageContent = {}
+
+	if (hasProp(msg, 'raw')) {
+		delete msg.raw
+		return msg as proto.IMessage
+	} else if (
+		hasProp(msg, 'code') ||
+		hasProp(msg, 'links') ||
+		hasProp(msg, 'table') ||
+		hasProp(msg, 'richResponse') ||
+		hasProp(msg, 'contentText') ||
+		hasProp(msg, 'aiDisclaimer') ||
+		(hasOptProp(msg, 'ai') && !!msg.ai)
 	) {
-		const submessages: proto.IAIRichResponseSubMessage[] = []
-		let fallbackText = msg.text || ''
-
-		if (msg.text) {
-			submessages.push({
-				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_TEXT,
-				messageText: msg.text
-			})
-		}
-
-		if (msg.richResponse) {
-			if (msg.richResponse.submessages) {
-				submessages.push(...msg.richResponse.submessages)
-			}
-		}
-		if (msg.code) {
-			submessages.push({
-				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_CODE,
-				codeMetadata: {
-					codeLanguage: msg.codeLanguage || 'python',
-					codeBlocks: [
-						{
-							highlightType: proto.AIRichResponseCodeMetadata.AIRichResponseCodeHighlightType.AI_RICH_RESPONSE_CODE_HIGHLIGHT_DEFAULT,
-							codeContent: msg.code
-						}
-					]
-				}
-			})
-			const lang = msg.codeLanguage || ''
-			if (fallbackText) {
-				fallbackText += '\n\n'
-			}
-			fallbackText += `\`\`\`${lang}\n${msg.code}\n\`\`\``
-		}
-		if (msg.table) {
-			submessages.push({
-				messageType: proto.AIRichResponseSubMessageType.AI_RICH_RESPONSE_TABLE,
-				tableMetadata: {
-					title: msg.tableTitle,
-					rows: msg.table.map((row: any) => ({
-						items: row.items,
-						isHeading: !!row.isHeading
-					}))
-				}
-			})
-			if (fallbackText) {
-				fallbackText += '\n\n'
-			}
-			if (msg.tableTitle) {
-				fallbackText += `*${msg.tableTitle}*\n`
-			}
-			fallbackText += msg.table.map((row: any) => row.items.join(' | ')).join('\n')
-		}
-
-		m.extendedTextMessage = {
-			text: fallbackText
-		}
-
-		m.richResponseMessage = WAProto.AIRichResponseMessage.create({
-			messageType: proto.AIRichResponseMessageType.AI_RICH_RESPONSE_TYPE_STANDARD,
-			submessages
-		})
-
-		m.messageContextInfo = {
-			botMetadata: {
-				capabilityMetadata: {
-					capabilities: [
-						proto.BotCapabilityMetadata.BotCapabilityType.PROGRESS_INDICATOR,
-						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_HEADING,
-						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_NESTED_LIST,
-						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_TABLE,
-						proto.BotCapabilityMetadata.BotCapabilityType.RICH_RESPONSE_CODE
-					]
-				}
-			}
-		}
-	} else if (hasNonNullishProperty(message, 'text')) {
-		const extContent = { text: message.text } as WATextMessage
-
-		let urlInfo = message.linkPreview
+		m = prepareRichResponseMessage(msg)
+	} else if (hasProp(msg, 'text')) {
+		const extContent = { text: msg.text } as WATextMessage
+		let urlInfo = msg.linkPreview
 		if (typeof urlInfo === 'undefined') {
-			urlInfo = await generateLinkPreviewIfRequired(message.text, options.getUrlInfo, options.logger)
+			urlInfo = await generateLinkPreviewIfRequired(msg.text, options.getUrlInfo, options.logger)
 		}
 
 		if (urlInfo) {
@@ -529,7 +861,8 @@ export const generateWAMessageContent = async (
 			extContent.jpegThumbnail = urlInfo.jpegThumbnail
 			extContent.description = urlInfo.description
 			extContent.title = urlInfo.title
-			extContent.previewType = 0
+			extContent.previewType = urlInfo.previewType ?? 0
+			extContent.linkPreviewMetadata = urlInfo.linkPreviewMetadata
 
 			const img = urlInfo.highQualityThumbnail
 			if (img) {
@@ -543,6 +876,20 @@ export const generateWAMessageContent = async (
 			}
 		}
 
+		const faviconData = msg.favicon
+		if (faviconData && typeof options.upload === 'function') {
+			const { imageMessage } = await prepareWAMessageMedia({ image: faviconData }, options)
+			extContent.faviconMMSMetadata = {
+				thumbnailDirectPath: imageMessage!.directPath,
+				mediaKey: imageMessage!.mediaKey,
+				mediaKeyTimestamp: imageMessage!.mediaKeyTimestamp,
+				thumbnailWidth: 32,
+				thumbnailHeight: 32,
+				thumbnailSha256: imageMessage!.fileSha256,
+				thumbnailEncSha256: imageMessage!.fileEncSha256
+			}
+		}
+
 		if (options.backgroundColor) {
 			extContent.backgroundArgb = await assertColor(options.backgroundColor)
 		}
@@ -552,52 +899,50 @@ export const generateWAMessageContent = async (
 		}
 
 		m.extendedTextMessage = extContent
-	} else if (hasNonNullishProperty(message, 'contacts')) {
-		const contactLen = message.contacts.contacts.length
+	} else if (hasProp(msg, 'contacts')) {
+		const contactLen = msg.contacts.contacts.length
 		if (!contactLen) {
 			throw new Boom('require atleast 1 contact', { statusCode: 400 })
 		}
 
 		if (contactLen === 1) {
-			m.contactMessage = WAProto.Message.ContactMessage.create(message.contacts.contacts[0])
+			m.contactMessage = WAProto.Message.ContactMessage.create(msg.contacts.contacts[0])
 		} else {
-			m.contactsArrayMessage = WAProto.Message.ContactsArrayMessage.create(message.contacts)
+			m.contactsArrayMessage = WAProto.Message.ContactsArrayMessage.create(msg.contacts)
 		}
-	} else if (hasNonNullishProperty(message, 'location')) {
-		m.locationMessage = WAProto.Message.LocationMessage.create(message.location)
-	} else if (hasNonNullishProperty(message, 'react')) {
-		if (!message.react.senderTimestampMs) {
-			message.react.senderTimestampMs = Date.now()
+	} else if (hasProp(msg, 'location')) {
+		m.locationMessage = WAProto.Message.LocationMessage.create(msg.location)
+	} else if (hasProp(msg, 'react')) {
+		if (!msg.react.senderTimestampMs) {
+			msg.react.senderTimestampMs = Date.now()
 		}
 
-		m.reactionMessage = WAProto.Message.ReactionMessage.create(message.react)
-	} else if (hasNonNullishProperty(message, 'delete')) {
+		m.reactionMessage = WAProto.Message.ReactionMessage.create(msg.react)
+	} else if (hasProp(msg, 'delete')) {
 		m.protocolMessage = {
-			key: message.delete,
+			key: msg.delete,
 			type: WAProto.Message.ProtocolMessage.Type.REVOKE
 		}
-	} else if (hasNonNullishProperty(message, 'forward')) {
-		m = generateForwardMessageContent(message.forward, message.force)
-	} else if (hasNonNullishProperty(message, 'disappearingMessagesInChat')) {
+	} else if (hasProp(msg, 'forward')) {
+		m = generateForwardMessageContent(msg.forward, msg.force)
+	} else if (hasProp(msg, 'disappearingMessagesInChat')) {
 		const exp =
-			typeof message.disappearingMessagesInChat === 'boolean'
-				? message.disappearingMessagesInChat
+			typeof msg.disappearingMessagesInChat === 'boolean'
+				? msg.disappearingMessagesInChat
 					? WA_DEFAULT_EPHEMERAL
 					: 0
-				: message.disappearingMessagesInChat
+				: msg.disappearingMessagesInChat
 		m = prepareDisappearingMessageSettingContent(exp)
-	} else if (hasNonNullishProperty(message, 'groupInvite')) {
+	} else if (hasProp(msg, 'groupInvite')) {
 		m.groupInviteMessage = {}
-		m.groupInviteMessage.inviteCode = message.groupInvite.inviteCode
-		m.groupInviteMessage.inviteExpiration = message.groupInvite.inviteExpiration
-		m.groupInviteMessage.caption = message.groupInvite.text
+		m.groupInviteMessage.inviteCode = msg.groupInvite.inviteCode
+		m.groupInviteMessage.inviteExpiration = msg.groupInvite.inviteExpiration
+		m.groupInviteMessage.caption = msg.groupInvite.text
 
-		m.groupInviteMessage.groupJid = message.groupInvite.jid
-		m.groupInviteMessage.groupName = message.groupInvite.subject
-		//TODO: use built-in interface and get disappearing mode info etc.
-		//TODO: cache / use store!?
+		m.groupInviteMessage.groupJid = msg.groupInvite.jid
+		m.groupInviteMessage.groupName = msg.groupInvite.subject
 		if (options.getProfilePicUrl) {
-			const pfpUrl = await options.getProfilePicUrl(message.groupInvite.jid, 'preview')
+			const pfpUrl = await options.getProfilePicUrl(msg.groupInvite.jid, 'preview')
 			if (pfpUrl) {
 				const resp = await fetch(pfpUrl, { method: 'GET', dispatcher: options?.options?.dispatcher })
 				if (resp.ok) {
@@ -606,257 +951,607 @@ export const generateWAMessageContent = async (
 				}
 			}
 		}
-	} else if (hasNonNullishProperty(message, 'pin')) {
+	} else if (hasProp(msg, 'stickers')) {
+		m.stickerPackMessage = await prepareStickerPackMessage(msg, options)
+	} else if (hasProp(msg, 'pin')) {
 		m.pinInChatMessage = {}
 		m.messageContextInfo = {}
 
-		m.pinInChatMessage.key = message.pin
-		m.pinInChatMessage.type = message.type
+		m.pinInChatMessage.key = msg.pin
+		m.pinInChatMessage.type = msg.type
 		m.pinInChatMessage.senderTimestampMs = Date.now()
 
-		m.messageContextInfo.messageAddOnDurationInSecs = message.type === 1 ? message.time || 86400 : 0
-	} else if (hasNonNullishProperty(message, 'buttonReply')) {
-		switch (message.type) {
+		m.messageContextInfo.messageAddOnDurationInSecs = msg.type === 1 ? msg.time || 86400 : 0
+	} else if (hasProp(msg, 'keep')) {
+		m.keepInChatMessage = {}
+		m.keepInChatMessage.key = msg.keep
+		m.keepInChatMessage.keepType = msg.type
+		m.keepInChatMessage.timestampMs = Date.now()
+	} else if (hasProp(msg, 'flowReply')) {
+		m.interactiveResponseMessage = {
+			body: {
+				format: msg.flowReply.format || proto.Message.InteractiveResponseMessage.Body.Format.DEFAULT,
+				text: msg.flowReply.text
+			},
+			nativeFlowResponseMessage: {
+				name: msg.flowReply.name,
+				paramsJson: msg.flowReply.paramsJson || '{}',
+				version: msg.flowReply.version || 1
+			}
+		}
+	} else if (hasProp(msg, 'buttonReply')) {
+		switch (msg.type) {
 			case 'template':
 				m.templateButtonReplyMessage = {
-					selectedDisplayText: message.buttonReply.displayText,
-					selectedId: message.buttonReply.id,
-					selectedIndex: message.buttonReply.index
+					selectedDisplayText: msg.buttonReply.displayText,
+					selectedId: msg.buttonReply.id,
+					selectedIndex: msg.buttonReply.index
 				}
 				break
 			case 'plain':
 				m.buttonsResponseMessage = {
-					selectedButtonId: message.buttonReply.id,
-					selectedDisplayText: message.buttonReply.displayText,
+					selectedButtonId: msg.buttonReply.id,
+					selectedDisplayText: msg.buttonReply.displayText,
 					type: proto.Message.ButtonsResponseMessage.Type.DISPLAY_TEXT
 				}
 				break
 		}
-	} else if (hasOptionalProperty(message, 'ptv') && message.ptv) {
-		const { videoMessage } = await prepareWAMessageMedia({ video: message.video }, options)
+	} else if (hasProp(msg, 'listReply')) {
+		m.listResponseMessage = {
+			description: msg.listReply.description,
+			listType: proto.Message.ListResponseMessage.ListType.SINGLE_SELECT,
+			singleSelectReply: {
+				selectedRowId: msg.listReply.id
+			},
+			title: msg.listReply.title
+		}
+	} else if (hasOptProp(msg, 'ptv') && msg.ptv) {
+		const { videoMessage } = await prepareWAMessageMedia({ video: msg.video }, options)
 		m.ptvMessage = videoMessage
-	} else if (hasNonNullishProperty(message, 'product')) {
-		const { imageMessage } = await prepareWAMessageMedia({ image: message.product.productImage }, options)
-		m.productMessage = WAProto.Message.ProductMessage.create({
-			...message,
-			product: {
-				...message.product,
-				productImage: imageMessage
-			}
-		})
-	} else if (hasNonNullishProperty(message, 'listReply')) {
-		m.listResponseMessage = { ...message.listReply }
-	} else if (hasNonNullishProperty(message, 'event')) {
+	} else if (hasProp(msg, 'product')) {
+		m.productMessage = await prepareProductMessage(msg, options)
+	} else if (hasProp(msg, 'event')) {
 		m.eventMessage = {}
-		const startTime = Math.floor(message.event.startDate.getTime() / 1000)
+		const startTime = Math.floor(msg.event.startDate.getTime() / 1000)
 
-		if (message.event.call && options.getCallLink) {
-			const token = await options.getCallLink(message.event.call, { startTime })
-			m.eventMessage.joinLink = (message.event.call === 'audio' ? CALL_AUDIO_PREFIX : CALL_VIDEO_PREFIX) + token
+		if (msg.event.call && options.getCallLink) {
+			const token = await options.getCallLink(msg.event.call, { startTime })
+			m.eventMessage.joinLink = (msg.event.call === 'audio' ? CALL_AUDIO_PREFIX : CALL_VIDEO_PREFIX) + token
 		}
 
 		m.messageContextInfo = {
-			// encKey
-			messageSecret: message.event.messageSecret || randomBytes(32)
+			messageSecret: msg.event.messageSecret || randomBytes(32)
 		}
 
-		m.eventMessage.name = message.event.name
-		m.eventMessage.description = message.event.description
+		m.eventMessage.name = msg.event.name
+		m.eventMessage.description = msg.event.description
 		m.eventMessage.startTime = startTime
-		m.eventMessage.endTime = message.event.endDate ? message.event.endDate.getTime() / 1000 : undefined
-		m.eventMessage.isCanceled = message.event.isCancelled ?? false
-		m.eventMessage.extraGuestsAllowed = message.event.extraGuestsAllowed
-		m.eventMessage.isScheduleCall = message.event.isScheduleCall ?? false
-		m.eventMessage.location = message.event.location
-	} else if (hasNonNullishProperty(message, 'poll')) {
-		message.poll.selectableCount ||= 0
-		message.poll.toAnnouncementGroup ||= false
+		m.eventMessage.endTime = msg.event.endDate ? msg.event.endDate.getTime() / 1000 : undefined
+		m.eventMessage.isCanceled = msg.event.isCancelled ?? false
+		m.eventMessage.extraGuestsAllowed = msg.event.extraGuestsAllowed
+		m.eventMessage.isScheduleCall = msg.event.isScheduleCall ?? false
+		m.eventMessage.location = msg.event.location
+	} else if (hasProp(msg, 'poll')) {
+		msg.poll.selectableCount ||= 0
+		msg.poll.toAnnouncementGroup ||= false
 
-		if (!Array.isArray(message.poll.values)) {
+		if (!Array.isArray(msg.poll.values)) {
 			throw new Boom('Invalid poll values', { statusCode: 400 })
 		}
 
-		if (message.poll.selectableCount < 0 || message.poll.selectableCount > message.poll.values.length) {
-			throw new Boom(`poll.selectableCount in poll should be >= 0 and <= ${message.poll.values.length}`, {
+		if (msg.poll.selectableCount < 0 || msg.poll.selectableCount > msg.poll.values.length) {
+			throw new Boom(`poll.selectableCount in poll should be >= 0 and <= ${msg.poll.values.length}`, {
 				statusCode: 400
 			})
 		}
 
-		m.messageContextInfo = {
-			// encKey
-			messageSecret: message.poll.messageSecret || randomBytes(32)
+		const pollCreationMessage: any = {
+			name: msg.poll.name,
+			selectableOptionsCount: msg.poll.selectableCount,
+			options: msg.poll.values.map((optionName: any) => ({ optionName })),
+			endTime: msg.poll.endDate ? msg.poll.endDate.getTime() : undefined,
+			hideParticipantName: msg.poll.hideVoter ?? false,
+			allowAddOption: msg.poll.canAddOption ?? false
 		}
 
-		const pollCreationMessage = {
-			name: message.poll.name,
-			selectableOptionsCount: message.poll.selectableCount,
-			options: message.poll.values.map(optionName => ({ optionName }))
-		}
-
-		if (message.poll.toAnnouncementGroup) {
-			// poll v2 is for community announcement groups (single select and multiple)
+		if (msg.poll.toAnnouncementGroup) {
 			m.pollCreationMessageV2 = pollCreationMessage
 		} else {
-			if (message.poll.selectableCount === 1) {
-				//poll v3 is for single select polls
+			if (msg.poll.pollType === 1) {
+				if (!msg.poll.correctAnswer) {
+					throw new Boom('No "correctAnswer" provided for quiz', { statusCode: 400 })
+				}
+				m.pollCreationMessageV5 = {
+					...pollCreationMessage,
+					correctAnswer: {
+						optionName: msg.poll.correctAnswer.toString()
+					},
+					pollType: 1,
+					selectableOptionsCount: 1
+				}
+			} else if (msg.poll.selectableCount === 1) {
 				m.pollCreationMessageV3 = pollCreationMessage
 			} else {
-				// poll for multiple choice polls
 				m.pollCreationMessage = pollCreationMessage
 			}
 		}
-	} else if (hasNonNullishProperty(message, 'album')) {
-		m.albumMessage = {
-			expectedImageCount: message.album.expectedImageCount,
-			expectedVideoCount: message.album.expectedVideoCount
+		m.messageContextInfo = {
+			messageSecret: msg.poll.messageSecret || randomBytes(32)
 		}
-	} else if (hasNonNullishProperty(message, 'sharePhoneNumber')) {
+	} else if (hasProp(msg, 'pollResult')) {
+		const pollResultSnapshotMessage: any = {
+			name: msg.pollResult.name,
+			pollVotes: msg.pollResult.votes.map((vote: any) => ({
+				optionName: vote.name,
+				optionVoteCount: parseInt(vote.voteCount)
+			}))
+		}
+		if (msg.pollResult.pollType === 1) {
+			pollResultSnapshotMessage.pollType = proto.Message.PollType.QUIZ
+			m.pollResultSnapshotMessageV3 = pollResultSnapshotMessage
+		} else {
+			pollResultSnapshotMessage.pollType = proto.Message.PollType.POLL
+			m.pollResultSnapshotMessage = pollResultSnapshotMessage
+		}
+	} else if (hasProp(msg, 'pollUpdate')) {
+		if (!msg.pollUpdate.key) {
+			throw new Boom('Message key is required', { statusCode: 400 })
+		}
+		if (!msg.pollUpdate.vote) {
+			throw new Boom('Encrypted vote payload is required', { statusCode: 400 })
+		}
+		m.pollUpdateMessage = {
+			metadata: msg.pollUpdate.metadata,
+			pollCreationMessageKey: msg.pollUpdate.key,
+			senderTimestampMs: Date.now(),
+			vote: msg.pollUpdate.vote
+		}
+	} else if (hasProp(msg, 'paymentInviteServiceType')) {
+		m.paymentInviteMessage = {
+			expiryTimestamp: Date.now(),
+			serviceType: msg.paymentInviteServiceType
+		}
+	} else if (hasProp(msg, 'orderText')) {
+		if (!Buffer.isBuffer(msg.thumbnail)) {
+			throw new Boom('Must provide thumbnail buffer in order message', { statusCode: 400 })
+		}
+		m.orderMessage = {
+			itemCount: 1,
+			messageVersion: 1,
+			orderTitle: LIBRARY_NAME,
+			status: proto.Message.OrderMessage.OrderStatus.INQUIRY,
+			surface: proto.Message.OrderMessage.OrderSurface.CATALOG,
+			token: generateMessageIDV2(),
+			totalAmount1000: 1000,
+			totalCurrencyCode: 'IDR',
+			...msg,
+			message: msg.orderText
+		} as any
+		delete (m.orderMessage as any).orderText
+	} else if (hasProp(msg, 'album')) {
+		if (!Array.isArray(msg.album)) {
+			throw new Boom('Invalid album type. Expected an array.', { statusCode: 400 })
+		}
+		let videoCount = 0
+		for (let i = 0; i < msg.album.length; i++) {
+			if (msg.album[i].video) videoCount++
+		}
+		let imageCount = 0
+		for (let i = 0; i < msg.album.length; i++) {
+			if (msg.album[i].image) imageCount++
+		}
+		if (videoCount + imageCount < 2) {
+			throw new Boom('Minimum provide 2 media to upload album message', { statusCode: 400 })
+		}
+		m.albumMessage = {
+			expectedImageCount: imageCount,
+			expectedVideoCount: videoCount
+		}
+	} else if (hasProp(msg, 'sharePhoneNumber')) {
 		m.protocolMessage = {
 			type: proto.Message.ProtocolMessage.Type.SHARE_PHONE_NUMBER
 		}
-	} else if (hasNonNullishProperty(message, 'requestPhoneNumber')) {
+	} else if (hasProp(msg, 'requestPhoneNumber')) {
 		m.requestPhoneNumberMessage = {}
-	} else if (hasNonNullishProperty(message, 'limitSharing')) {
+	} else if (hasProp(msg, 'limitSharing')) {
 		m.protocolMessage = {
 			type: proto.Message.ProtocolMessage.Type.LIMIT_SHARING,
 			limitSharing: {
-				sharingLimited: message.limitSharing === true,
+				sharingLimited: msg.limitSharing === true,
 				trigger: 1,
 				limitSharingSettingTimestamp: Date.now(),
 				initiatedByMe: true
 			}
 		}
-
-	} else if (hasNonNullishProperty(message, 'comment')) {
-		m.commentMessage = {
-			message: await generateWAMessageContent(message.comment.message, options),
-			targetMessageKey: message.comment.targetMessageKey
-		}
-	} else if (hasNonNullishProperty(message, 'stickerPack')) {
-		m.stickerPackMessage = WAProto.Message.StickerPackMessage.create(message.stickerPack)
-	} else if (hasNonNullishProperty(message, 'bcall')) {
-		m.bcallMessage = WAProto.Message.BCallMessage.create(message.bcall)
-	} else if (hasNonNullishProperty(message, 'lottieSticker')) {
-		m.lottieStickerMessage = {
-			message: await generateWAMessageContent(message.lottieSticker, options)
-		}
 	} else {
-		m = await prepareWAMessageMedia(message as any, options)
+		m = await prepareWAMessageMedia(msg as any, options)
 	}
 
-	if (hasNonNullishProperty(message, 'buttons')) {
-		const ButtonType = proto.Message.ButtonsMessage.HeaderType
+	if (hasProp(msg, 'buttons')) {
 		const buttonsMessage: proto.Message.IButtonsMessage = {
-			buttons: message.buttons.map(b => ({ ...b, type: proto.Message.ButtonsMessage.Button.Type.RESPONSE }))
+			buttons: msg.buttons.map((button: any) => {
+				const buttonText = button.text || button.buttonText
+				if (hasOptProp(button, 'sections')) {
+					return {
+						nativeFlowInfo: {
+							name: 'single_select',
+							paramsJson: JSON.stringify({
+								title: buttonText,
+								sections: button.sections
+							})
+						},
+						type: ButtonType.NATIVE_FLOW
+					}
+				} else if (hasOptProp(button, 'name')) {
+					return {
+						nativeFlowInfo: {
+							name: button.name,
+							paramsJson: button.paramsJson
+						},
+						type: ButtonType.NATIVE_FLOW
+					}
+				}
+				return {
+					buttonId: button.id || button.buttonId,
+					buttonText: typeof buttonText === 'string' ? { displayText: buttonText } : buttonText,
+					type: button.type || ButtonType.RESPONSE
+				}
+			})
 		}
-		if ('text' in message && message.text) {
-			buttonsMessage.contentText = message.text
-			buttonsMessage.headerType = ButtonType.EMPTY
+		if (hasOptProp(msg, 'text')) {
+			buttonsMessage.contentText = msg.text
+			buttonsMessage.headerType = ButtonHeaderType.EMPTY
 		} else {
-			if ('caption' in message && message.caption) {
-				buttonsMessage.contentText = message.caption
+			if (hasOptProp(msg, 'caption')) {
+				buttonsMessage.contentText = msg.caption
 			}
 			const type = Object.keys(m)[0]!.replace('Message', '').toUpperCase()
-			buttonsMessage.headerType = ButtonType[type as keyof typeof ButtonType]
+			buttonsMessage.headerType = ButtonHeaderType[type as keyof typeof ButtonHeaderType]
 			Object.assign(buttonsMessage, m)
 		}
-		if ('footer' in message && message.footer) {
-			buttonsMessage.footerText = message.footer
+		if (hasOptProp(msg, 'footer')) {
+			buttonsMessage.footerText = msg.footer
 		}
 		m = { buttonsMessage }
-	} else if (hasNonNullishProperty(message, 'templateButtons')) {
-		const msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate = {
-			hydratedButtons: message.templateButtons
+	} else if (hasProp(msg, 'sections')) {
+		const listMessage: proto.Message.IListMessage = {
+			sections: msg.sections,
+			buttonText: msg.buttonText,
+			title: msg.title,
+			footerText: msg.footer,
+			description: msg.text,
+			listType: ListType.SINGLE_SELECT
 		}
-		if ('text' in message && message.text) {
-			msg.hydratedContentText = message.text
+		m = { listMessage }
+	} else if (hasProp(msg, 'templateButtons')) {
+		const hydratedTemplate: proto.Message.TemplateMessage.IHydratedFourRowTemplate = {
+			hydratedButtons: msg.templateButtons.map((button: any, i: number) => {
+				const buttonText = button.text || button.buttonText
+				if (hasOptProp(button, 'id')) {
+					return {
+						index: i,
+						quickReplyButton: {
+							displayText: buttonText || '👉🏻 Click',
+							id: button.id
+						}
+					}
+				} else if (hasOptProp(button, 'url')) {
+					return {
+						index: i,
+						urlButton: {
+							displayText: buttonText || '🌐 Visit',
+							url: button.url
+						}
+					}
+				} else if (hasOptProp(button, 'call')) {
+					return {
+						index: i,
+						callButton: {
+							displayText: buttonText || '📞 Call',
+							phoneNumber: button.call
+						}
+					}
+				}
+				button.index = button.index || i
+				return button
+			})
+		}
+		if (hasOptProp(msg, 'text')) {
+			hydratedTemplate.hydratedContentText = msg.text
 		} else {
-			if ('caption' in message && message.caption) {
-				msg.hydratedContentText = message.caption
+			if (hasOptProp(msg, 'caption')) {
+				hydratedTemplate.hydratedTitleText = msg.title
+				hydratedTemplate.hydratedContentText = msg.caption
 			}
-			Object.assign(msg, m)
+			Object.assign(hydratedTemplate, m)
 		}
-		if ('footer' in message && message.footer) {
-			msg.hydratedFooterText = message.footer
+		if (hasOptProp(msg, 'footer')) {
+			hydratedTemplate.hydratedFooterText = msg.footer
 		}
+		hydratedTemplate.templateId = msg.id || 'template-' + Date.now()
 		m = {
 			templateMessage: {
-				fourRowTemplate: msg,
-				hydratedTemplate: msg
+				hydratedFourRowTemplate: hydratedTemplate,
+				hydratedTemplate: hydratedTemplate
 			}
 		}
+	} else if (hasProp(msg, 'nativeFlow')) {
+		const interactiveMessage: proto.Message.IInteractiveMessage = {
+			nativeFlowMessage: prepareNativeFlowButtons(msg)
+		}
+		if (hasOptProp(msg, 'bizJid')) {
+			interactiveMessage.collectionMessage = {
+				bizJid: msg.bizJid,
+				id: msg.id,
+				messageVersion: 1
+			}
+		} else if (hasOptProp(msg, 'shopSurface')) {
+			interactiveMessage.shopStorefrontMessage = {
+				surface: msg.shopSurface,
+				id: msg.id,
+				messageVersion: 1
+			}
+		}
+
+		if (hasOptProp(msg, 'text')) {
+			interactiveMessage.body = { text: msg.text }
+		} else {
+			if (hasOptProp(msg, 'caption')) {
+				const isValidHeader = hasValidInteractiveHeader(m)
+				if (!isValidHeader) {
+					throw new Boom('Invalid media type for interactive message header', { statusCode: 400 })
+				}
+				interactiveMessage.header = {
+					title: msg.title || '',
+					subtitle: msg.subtitle || '',
+					hasMediaAttachment: isValidHeader
+				}
+				interactiveMessage.body = { text: msg.caption }
+			}
+			if (hasOptProp(msg, 'thumbnail') && !!msg.thumbnail) {
+				(interactiveMessage as any).jpegThumbnail = msg.thumbnail
+			}
+			Object.assign(interactiveMessage.header!, m)
+		}
+
+		if (hasOptProp(msg, 'audioFooter')) {
+			const { audioMessage } = await prepareWAMessageMedia({ audio: msg.audioFooter }, options)
+			interactiveMessage.footer = {
+				audioMessage,
+				hasMediaAttachment: true
+			}
+		} else if (hasOptProp(msg, 'footer')) {
+			interactiveMessage.footer = { text: msg.footer }
+		}
+		m = { interactiveMessage }
+	} else if (hasProp(msg, 'cards')) {
+		const interactiveMessage: proto.Message.IInteractiveMessage = {
+			carouselMessage: {
+				cards: await Promise.all(msg.cards.map(async (card: any) => {
+					let carouselHeader: any = {}
+					if (hasProp(card, 'product')) {
+						carouselHeader.productMessage = await prepareProductMessage(card, options)
+					} else {
+						carouselHeader = await prepareWAMessageMedia(card, options).catch(() => ({}))
+					}
+					const isValidHeader = hasValidCarouselHeader(carouselHeader)
+					if (!isValidHeader) {
+						throw new Boom('Invalid media type for carousel card', { statusCode: 400 })
+					}
+					const carouselCard: proto.Message.IInteractiveMessage = {
+						nativeFlowMessage: prepareNativeFlowButtons(card.nativeFlow ? card : [])
+					}
+					if (hasOptProp(card, 'text')) {
+						carouselCard.body = { text: card.text }
+					} else {
+						if (hasOptProp(card, 'caption')) {
+							carouselCard.header = {
+								title: card.title || '',
+								subtitle: card.subtitle || '',
+								hasMediaAttachment: isValidHeader
+							}
+							carouselCard.body = { text: card.caption }
+						}
+						if (hasOptProp(card, 'thumbnail') && !!card.thumbnail) {
+							(carouselCard as any).jpegThumbnail = card.thumbnail
+						}
+						Object.assign(carouselCard.header!, carouselHeader)
+					}
+					if (hasOptProp(card, 'audioFooter')) {
+						const { audioMessage } = await prepareWAMessageMedia({ audio: card.audioFooter }, options)
+						carouselCard.footer = {
+							audioMessage,
+							hasMediaAttachment: true
+						}
+					} else if (hasOptProp(card, 'footer')) {
+						carouselCard.footer = { text: card.footer }
+					}
+					return carouselCard
+				})),
+				carouselCardType: CarouselCardType.UNKNOWN,
+				messageVersion: 1
+			}
+		}
+		if (hasOptProp(msg, 'text')) {
+			interactiveMessage.body = { text: msg.text }
+		}
+		if (hasOptProp(msg, 'footer')) {
+			interactiveMessage.footer = { text: msg.footer }
+		}
+		m = { interactiveMessage }
+	} else if (hasProp(msg, 'requestPaymentFrom')) {
+		const requestPaymentMessage = {
+			amount: {
+				currencyCode: 'IDR',
+				offset: 1000,
+				value: 1000
+			},
+			amount1000: 1000,
+			currencyCodeIso4217: 'IDR',
+			expiryTimestamp: Date.now(),
+			noteMessage: m,
+			requestFrom: msg.requestPaymentFrom,
+			...msg
+		}
+		delete (requestPaymentMessage as any).requestPaymentFrom
+		if (hasProp(m, 'extendedTextMessage') || hasProp(m, 'stickerMessage')) {
+			Object.assign(requestPaymentMessage.noteMessage, m)
+		} else {
+			throw new Boom('Invalid message type for request payment note message', { statusCode: 400 })
+		}
+		m = { requestPaymentMessage }
+	} else if (hasProp(msg, 'invoiceNote')) {
+		const attachment = m.imageMessage || m.documentMessage
+		const type = Object.keys(m)[0]!.replace('Message', '').toUpperCase()
+		const invoiceMessage: any = {
+			attachmentType: proto.Message.InvoiceMessage.AttachmentType[type === 'DOCUMENT' ? 'PDF' : 'IMAGE'],
+			note: msg.invoiceNote
+		}
+		if (attachment) {
+			const { directPath, fileEncSha256, fileSha256, jpegThumbnail = undefined, mediaKey, mediaKeyTimestamp, mimetype } = attachment
+			Object.assign(invoiceMessage, {
+				attachmentDirectPath: directPath,
+				attachmentFileEncSha256: fileEncSha256,
+				attachmentFileSha256: fileSha256,
+				attachmentJpegThumbnail: jpegThumbnail,
+				attachmentMediaKey: mediaKey,
+				attachmentMediaKeyTimestamp: mediaKeyTimestamp,
+				attachmentMimetype: mimetype,
+				token: generateMessageIDV2()
+			})
+		} else {
+			throw new Boom('Invalid media type for invoice message', { statusCode: 400 })
+		}
+		m = { invoiceMessage }
 	}
 
-	if (hasOptionalProperty(message, 'viewOnce') && !!message.viewOnce) {
-		m = { viewOnceMessage: { message: m } }
+	if (hasOptProp(msg, 'externalAdReply') && !!msg.externalAdReply) {
+		const messageType = Object.keys(m)[0]
+		const key = m[messageType as keyof typeof m] as any
+		const content = msg.externalAdReply
+		if ('thumbnail' in content && !Buffer.isBuffer(content.thumbnail)) {
+			throw new Boom('Thumbnail must in buffer type', { statusCode: 400 })
+		}
+		if (!content.url || typeof content.url !== 'string') {
+			content.url = DONATE_URL
+		}
+		const externalAdReply = {
+			...content,
+			body: content.body,
+			mediaType: content.mediaType || 1,
+			mediaUrl: content.url,
+			renderLargerThumbnail: content.largeThumbnail,
+			sourceUrl: content.url,
+			thumbnail: content.thumbnail,
+			thumbnailUrl: content.url + '?update=' + Date.now(),
+			title: content.title || LIBRARY_NAME
+		}
+		delete externalAdReply.subTitle
+		delete externalAdReply.largeThumbnail
+		delete externalAdReply.url
+		if (key && 'contextInfo' in key && !!key.contextInfo) {
+			key.contextInfo.externalAdReply = { ...key.contextInfo.externalAdReply, ...externalAdReply }
+		} else if (key) {
+			key.contextInfo = { externalAdReply }
+		}
 	}
 
 	if (
-		(hasOptionalProperty(message, 'mentions') && message.mentions?.length) ||
-		(hasOptionalProperty(message, 'mentionAll') && message.mentionAll)
+		(hasOptProp(msg, 'mentions') && msg.mentions?.length) ||
+		(hasOptProp(msg, 'mentionAll') && msg.mentionAll)
 	) {
-		for (const messageType of Object.keys(m)) {
-			const key = m[messageType as keyof typeof m] as any
-			if (key && typeof key === 'object') {
-				if ('contextInfo' in key) {
-					key.contextInfo = key.contextInfo || {}
-					if (message.mentions?.length) {
-						key.contextInfo.mentionedJid = message.mentions
-					}
-
-					if (message.mentionAll) {
-						key.contextInfo.nonJidMentions = 1
-					}
-				} else {
-					key.contextInfo = {
-						mentionedJid: message.mentions,
-						nonJidMentions: message.mentionAll ? 1 : 0
-					}
-				}
+		const messageType = Object.keys(m)[0]
+		const key = m[messageType as keyof typeof m] as any
+		if (key && 'contextInfo' in key) {
+			key.contextInfo = key.contextInfo || {}
+			if (msg.mentions?.length) {
+				key.contextInfo.mentionedJid = msg.mentions
+			}
+			if (msg.mentionAll) {
+				key.contextInfo.nonJidMentions = 1
+			}
+		} else if (key) {
+			key.contextInfo = {
+				mentionedJid: msg.mentions,
+				nonJidMentions: msg.mentionAll ? 1 : 0
 			}
 		}
 	}
 
-	if (hasOptionalProperty(message, 'edit')) {
+	if (hasOptProp(msg, 'contextInfo') && !!msg.contextInfo) {
+		const messageType = Object.keys(m)[0]
+		const key = m[messageType as keyof typeof m] as any
+		if (key && 'contextInfo' in key && !!key.contextInfo) {
+			key.contextInfo = { ...key.contextInfo, ...msg.contextInfo }
+		} else if (key) {
+			key.contextInfo = msg.contextInfo
+		}
+	}
+
+	if (hasOptProp(msg, 'groupStatus') && !!msg.groupStatus) {
+		const messageType = Object.keys(m)[0]
+		const key = m[messageType as keyof typeof m] as any
+		if (key && 'contextInfo' in key && !!key.contextInfo) {
+			key.contextInfo.isGroupStatus = msg.groupStatus
+		} else if (key) {
+			key.contextInfo = {
+				isGroupStatus: msg.groupStatus
+			}
+		}
+		m = { groupStatusMessageV2: { message: m } }
+		delete msg.groupStatus
+	}
+
+	if (hasOptProp(msg, 'spoiler') && !!msg.spoiler) {
+		const messageType = Object.keys(m)[0]
+		const key = m[messageType as keyof typeof m] as any
+		if (key && 'contextInfo' in key && !!key.contextInfo) {
+			key.contextInfo.isSpoiler = msg.spoiler
+		} else if (key) {
+			key.contextInfo = {
+				isSpoiler: msg.spoiler
+			}
+		}
+		m = { spoilerMessage: { message: m } }
+		delete msg.spoiler
+	} else if (hasOptProp(msg, 'interactiveAsTemplate') && !!msg.interactiveAsTemplate) {
+		if (!m.interactiveMessage) {
+			throw new Boom('Invalid message type for template', { statusCode: 400 })
+		}
+		m = {
+			templateMessage: {
+				interactiveMessageTemplate: m.interactiveMessage,
+				templateId: msg.id || 'template-' + Date.now()
+			}
+		}
+		delete msg.interactiveAsTemplate
+	}
+
+	if (hasOptProp(msg, 'ephemeral') && !!msg.ephemeral) {
+		m = { ephemeralMessage: { message: m } }
+		delete msg.ephemeral
+	}
+
+	if (hasOptProp(msg, 'isLottie') && !!msg.isLottie) {
+		m = { lottieStickerMessage: { message: m } }
+	} else if (hasOptProp(msg, 'viewOnce') && !!msg.viewOnce) {
+		m = { viewOnceMessage: { message: m } }
+	} else if (hasOptProp(msg, 'viewOnceV2') && !!msg.viewOnceV2) {
+		m = { viewOnceMessageV2: { message: m } }
+		delete msg.viewOnceV2
+	} else if (hasOptProp(msg, 'viewOnceV2Extension') && !!msg.viewOnceV2Extension) {
+		m = { viewOnceMessageV2Extension: { message: m } }
+		delete msg.viewOnceV2Extension
+	}
+
+	if (hasOptProp(msg, 'edit')) {
 		m = {
 			protocolMessage: {
-				key: message.edit,
+				key: msg.edit,
 				editedMessage: m,
 				timestampMs: Date.now(),
 				type: WAProto.Message.ProtocolMessage.Type.MESSAGE_EDIT
 			}
-		}
-	}
-
-	if (hasOptionalProperty(message, 'contextInfo') && !!message.contextInfo) {
-		for (const messageType of Object.keys(m)) {
-			const key = m[messageType as keyof typeof m] as any
-			if (key && typeof key === 'object') {
-				if ('contextInfo' in key && !!key.contextInfo) {
-					key.contextInfo = { ...key.contextInfo, ...message.contextInfo }
-				} else {
-					key.contextInfo = message.contextInfo
-				}
-			}
-		}
-	}
-
-	if (hasOptionalProperty(message, 'albumParentKey') && !!message.albumParentKey) {
-		m.messageContextInfo = {
-			...m.messageContextInfo,
-			messageAssociation: {
-				associationType: WAProto.MessageAssociation.AssociationType.MEDIA_ALBUM,
-				parentMessageKey: message.albumParentKey
-			}
-		}
-	}
-
-	if (hasOptionalProperty(message, 'aiDisclaimer') && message.aiDisclaimer) {
-		m.messageContextInfo = m.messageContextInfo || {}
-		m.messageContextInfo.botMetadata = {
-			messageDisclaimerText: typeof message.aiDisclaimer === 'string'
-				? message.aiDisclaimer
-				: "Messages are generated by AI. Some may be inaccurate or inappropriate."
 		}
 	}
 
@@ -875,113 +1570,112 @@ export const generateWAMessageFromContent = (
 	message: WAMessageContent,
 	options: MessageGenerationOptionsFromContent
 ) => {
-	// set timestamp to now
-	// if not specified
 	if (!options.timestamp) {
 		options.timestamp = new Date()
 	}
 
-	const innerMessage = normalizeMessageContent(message)!
-	const key = getContentType(innerMessage)! as Exclude<keyof proto.IMessage, 'conversation'>
+	const innerMessage = normalizeMessageContent(message)
+	const messageContextInfo = message.messageContextInfo
+	const key = getContentType(innerMessage)!
 	const timestamp = unixTimestampSeconds(options.timestamp)
+	const isNewsletter = isJidNewsletter(jid)
 	const { quoted, userJid } = options
-
-	if (quoted && !isJidNewsletter(jid)) {
+	if (quoted && innerMessage) {
 		const participant = quoted.key.fromMe
-			? userJid // TODO: Add support for LIDs
+			? userJid
 			: quoted.participant || quoted.key.participant || quoted.key.remoteJid
 
-		let quotedMsg = normalizeMessageContent(quoted.message)!
-		const msgType = getContentType(quotedMsg)!
-		// strip any redundant properties
-		quotedMsg = proto.Message.create({ [msgType]: quotedMsg[msgType] })
+		let quotedMsg = normalizeMessageContent(quoted.message)
+		if (quotedMsg) {
+			const msgType = getContentType(quotedMsg)!
+			quotedMsg = proto.Message.create({ [msgType]: (quotedMsg as any)[msgType] })
+			const quotedContent = quotedMsg[msgType] as any
+			if (typeof quotedContent === 'object' && quotedContent && 'contextInfo' in quotedContent) {
+				delete quotedContent.contextInfo
+			}
 
-		const quotedContent = quotedMsg[msgType]
-		if (typeof quotedContent === 'object' && quotedContent && 'contextInfo' in quotedContent) {
-			delete quotedContent.contextInfo
-		}
+			const innerMsgKey = innerMessage[key] as any
+			const contextInfo = (innerMsgKey && typeof innerMsgKey === 'object' && 'contextInfo' in innerMsgKey && innerMsgKey.contextInfo) || {}
+			contextInfo.participant = jidNormalizedUser(participant || '')
+			contextInfo.stanzaId = quoted.key.id
+			contextInfo.quotedMessage = quotedMsg
+			if (!isNewsletter && jid !== quoted.key.remoteJid) {
+				contextInfo.remoteJid = quoted.key.remoteJid
+			}
 
-		const contextInfo: proto.IContextInfo =
-			('contextInfo' in innerMessage[key]! && innerMessage[key]?.contextInfo) || {}
-		contextInfo.participant = jidNormalizedUser(participant!)
-		contextInfo.stanzaId = quoted.key.id
-		contextInfo.quotedMessage = quotedMsg
-
-		// if a participant is quoted, then it must be a group
-		// hence, remoteJid of group must also be entered
-		if (jid !== quoted.key.remoteJid) {
-			contextInfo.remoteJid = quoted.key.remoteJid
-		}
-
-		if (contextInfo && innerMessage[key]) {
-			/* @ts-ignore */
-			innerMessage[key].contextInfo = contextInfo
+			if (contextInfo && innerMsgKey && typeof innerMsgKey === 'object') {
+				innerMsgKey.contextInfo = contextInfo
+			}
 		}
 	}
 
 	if (
-		// if we want to send a disappearing message
+		innerMessage &&
 		!!options?.ephemeralExpiration &&
-		// and it's not a protocol message -- delete, toggle disappear message
 		key !== 'protocolMessage' &&
-		// already not converted to disappearing message
 		key !== 'ephemeralMessage' &&
-		// newsletters don't support ephemeral messages
-		!isJidNewsletter(jid)
+		!isNewsletter
 	) {
-		/* @ts-ignore */
-		innerMessage[key].contextInfo = {
-			...((innerMessage[key] as any).contextInfo || {}),
-			expiration: options.ephemeralExpiration || WA_DEFAULT_EPHEMERAL
-			//ephemeralSettingTimestamp: options.ephemeralOptions.eph_setting_ts?.toString()
+		const innerMsgKey = innerMessage[key] as any
+		if (innerMsgKey && typeof innerMsgKey === 'object') {
+			innerMsgKey.contextInfo = {
+				...(innerMsgKey.contextInfo || {}),
+				expiration: options.ephemeralExpiration || WA_DEFAULT_EPHEMERAL
+			}
 		}
 	}
 
-	message = WAProto.Message.create(message)
+	if (messageContextInfo?.messageSecret && (isPnUser(jid) || isLidUser(jid))) {
+		messageContextInfo.deviceListMetadata = {
+			recipientKeyHash: randomBytes(10),
+			recipientTimestamp: unixTimestampSeconds()
+		}
+		messageContextInfo.deviceListMetadataVersion = 2
+	}
 
+	const finalMessage = WAProto.Message.create(message)
 	const messageJSON = {
 		key: {
 			remoteJid: jid,
 			fromMe: true,
 			id: options?.messageId || generateMessageIDV2()
 		},
-		message: message,
+		message: finalMessage,
 		messageTimestamp: timestamp,
 		messageStubParameters: [],
-		participant: isJidGroup(jid) || isJidStatusBroadcast(jid) ? userJid : undefined, // TODO: Add support for LIDs
+		participant: isJidGroup(jid) || isJidStatusBroadcast(jid) ? userJid : undefined,
 		status: WAMessageStatus.PENDING
 	}
-	return WAProto.WebMessageInfo.fromObject(messageJSON) as WAMessage
+
+	return WAProto.WebMessageInfo.fromObject(messageJSON) as any
 }
 
-export const generateWAMessage = async (jid: string, content: AnyMessageContent, options: MessageGenerationOptions) => {
-	// ensure msg ID is with every log
+export const generateWAMessage = async (
+	jid: string,
+	content: AnyMessageContent,
+	options: MessageGenerationOptions
+): Promise<WAMessage> => {
 	options.logger = options?.logger?.child({ msgId: options.messageId })
-	// Pass jid in the options to generateWAMessageContent
-	return generateWAMessageFromContent(jid, await generateWAMessageContent(content, { ...options, jid }), options)
+	if (jid) {
+		options.jid = jid
+	}
+
+	return generateWAMessageFromContent(jid, await generateWAMessageContent(content, options), options) as any
 }
 
-/** Get the key to access the true type of content */
-export const getContentType = (content: proto.IMessage | undefined) => {
+export const getContentType = (content: WAMessageContent | undefined) => {
 	if (content) {
 		const keys = Object.keys(content)
 		const key = keys.find(k => (k === 'conversation' || k.includes('Message')) && k !== 'senderKeyDistributionMessage')
-		return key as keyof typeof content
+		return key as keyof WAMessageContent | undefined
 	}
 }
 
-/**
- * Normalizes ephemeral, view once messages to regular message content
- * Eg. image messages in ephemeral messages, in view once messages etc.
- * @param content
- * @returns
- */
 export const normalizeMessageContent = (content: WAMessageContent | null | undefined): WAMessageContent | undefined => {
 	if (!content) {
 		return undefined
 	}
 
-	// set max iterations to prevent an infinite loop
 	for (let i = 0; i < 5; i++) {
 		const inner = getFutureProofMessage(content)
 		if (!inner) {
@@ -991,31 +1685,43 @@ export const normalizeMessageContent = (content: WAMessageContent | null | undef
 		content = inner.message
 	}
 
-	return content!
+	return content || undefined
 
-	function getFutureProofMessage(message: typeof content) {
+	function getFutureProofMessage(message: any) {
 		return (
-			message?.ephemeralMessage ||
-			message?.viewOnceMessage ||
-			message?.documentWithCaptionMessage ||
-			message?.viewOnceMessageV2 ||
-			message?.viewOnceMessageV2Extension ||
-			message?.editedMessage ||
 			message?.associatedChildMessage ||
+			message?.botForwardedMessage ||
+			message?.botInvokeMessage ||
+			message?.botTaskMessage ||
+			message?.documentWithCaptionMessage ||
+			message?.editedMessage ||
+			message?.ephemeralMessage ||
+			message?.eventCoverImage ||
+			message?.groupMentionedMessage ||
+			message?.groupStatusMentionMessage ||
 			message?.groupStatusMessage ||
-			message?.groupStatusMessageV2
+			message?.groupStatusMessageV2 ||
+			message?.limitSharingMessage ||
+			message?.lottieStickerMessage ||
+			message?.newsletterAdminProfileMessage ||
+			message?.newsletterAdminProfileMessageV2 ||
+			message?.newsletterAdminProfileStatusMessage ||
+			message?.pollCreationMessageV4 ||
+			message?.pollCreationOptionImageMessage ||
+			message?.questionMessage ||
+			message?.questionReplyMessage ||
+			message?.spoilerMessage ||
+			message?.statusAddYours ||
+			message?.statusMentionMessage ||
+			message?.viewOnceMessage ||
+			message?.viewOnceMessageV2 ||
+			message?.viewOnceMessageV2Extension
 		)
 	}
 }
 
-/**
- * Extract the true message content from a message
- * Eg. extracts the inner message from a disappearing message/view once message
- */
-export const extractMessageContent = (content: WAMessageContent | undefined | null): WAMessageContent | undefined => {
-	const extractFromTemplateMessage = (
-		msg: proto.Message.TemplateMessage.IHydratedFourRowTemplate | proto.Message.IButtonsMessage
-	) => {
+export const extractMessageContent = (content: WAMessageContent | null | undefined): WAMessageContent | undefined => {
+	const extractFromTemplateMessage = (msg: any) => {
 		if (msg.imageMessage) {
 			return { imageMessage: msg.imageMessage }
 		} else if (msg.documentMessage) {
@@ -1026,14 +1732,12 @@ export const extractMessageContent = (content: WAMessageContent | undefined | nu
 			return { locationMessage: msg.locationMessage }
 		} else {
 			return {
-				conversation:
-					'contentText' in msg ? msg.contentText : 'hydratedContentText' in msg ? msg.hydratedContentText : ''
+				conversation: 'contentText' in msg ? msg.contentText : 'hydratedContentText' in msg ? msg.hydratedContentText : ''
 			}
 		}
 	}
 
 	content = normalizeMessageContent(content)
-
 	if (content?.buttonsMessage) {
 		return extractFromTemplateMessage(content.buttonsMessage)
 	}
@@ -1050,49 +1754,9 @@ export const extractMessageContent = (content: WAMessageContent | undefined | nu
 		return extractFromTemplateMessage(content?.templateMessage?.fourRowTemplate)
 	}
 
-	if (content?.interactiveMessage) {
-		const header = content.interactiveMessage.header
-		if (header) {
-			if (header.imageMessage) {
-				return { imageMessage: header.imageMessage }
-			} else if (header.documentMessage) {
-				return { documentMessage: header.documentMessage }
-			} else if (header.videoMessage) {
-				return { videoMessage: header.videoMessage }
-			} else if (header.locationMessage) {
-				return { locationMessage: header.locationMessage }
-			}
-		}
-
-		return {
-			conversation: content.interactiveMessage.body?.text || ''
-		}
-	}
-
-	if (content?.richResponseMessage) {
-		const text = content.richResponseMessage.submessages
-			?.map(sub => sub.messageText || (sub.codeMetadata?.codeBlocks?.map(b => b.codeContent).join('\n') || ''))
-			.filter(Boolean)
-			.join('\n\n')
-		return {
-			conversation: text || ''
-		}
-	}
-
-	if (content?.commentMessage) {
-		return extractMessageContent(content.commentMessage.message)
-	}
-
-	if (content?.lottieStickerMessage) {
-		return extractMessageContent(content.lottieStickerMessage.message)
-	}
-
 	return content
 }
 
-/**
- * Returns the device predicted by message ID
- */
 export const getDevice = (id: string) =>
 	/^3A.{18}$/.test(id)
 		? 'ios'
@@ -1104,8 +1768,7 @@ export const getDevice = (id: string) =>
 					? 'desktop'
 					: 'unknown'
 
-/** Upserts a receipt in the message */
-export const updateMessageWithReceipt = (msg: Pick<WAMessage, 'userReceipt'>, receipt: MessageUserReceipt) => {
+export const updateMessageWithReceipt = (msg: WAMessage, receipt: MessageUserReceipt) => {
 	msg.userReceipt = msg.userReceipt || []
 	const recp = msg.userReceipt.find(m => m.userJid === receipt.userJid)
 	if (recp) {
@@ -1115,72 +1778,44 @@ export const updateMessageWithReceipt = (msg: Pick<WAMessage, 'userReceipt'>, re
 	}
 }
 
-/** Update the message with a new reaction */
-export const updateMessageWithReaction = (msg: Pick<WAMessage, 'reactions'>, reaction: proto.IReaction) => {
-	const authorID = getKeyAuthor(reaction.key)
-
-	const reactions = (msg.reactions || []).filter(r => getKeyAuthor(r.key) !== authorID)
+export const updateMessageWithReaction = (msg: WAMessage, reaction: proto.IReaction) => {
+	const authorID = getKeyAuthor(reaction.key!)
+	const reactions = (msg.reactions || []).filter(r => getKeyAuthor(r.key!) !== authorID)
 	reaction.text = reaction.text || ''
 	reactions.push(reaction)
 	msg.reactions = reactions
 }
 
-/** Update the message with a new poll update */
-export const updateMessageWithPollUpdate = (msg: Pick<WAMessage, 'pollUpdates'>, update: proto.IPollUpdate) => {
-	const authorID = getKeyAuthor(update.pollUpdateMessageKey)
-
-	const reactions = (msg.pollUpdates || []).filter(r => getKeyAuthor(r.pollUpdateMessageKey) !== authorID)
+export const updateMessageWithPollUpdate = (msg: WAMessage, update: any) => {
+	const authorID = getKeyAuthor(update.pollUpdateMessageKey || update.pollCreationMessageKey!)
+	const pollUpdates = (msg.pollUpdates || []).filter(r => getKeyAuthor(r.pollUpdateMessageKey! || (r as any).pollCreationMessageKey!) !== authorID)
 	if (update.vote?.selectedOptions?.length) {
-		reactions.push(update)
+		pollUpdates.push(update)
 	}
-
-	msg.pollUpdates = reactions
+	msg.pollUpdates = pollUpdates
 }
 
-/** Update the message with a new event response */
-export const updateMessageWithEventResponse = (
-	msg: Pick<WAMessage, 'eventResponses'>,
-	update: proto.IEventResponse
-) => {
-	const authorID = getKeyAuthor(update.eventResponseMessageKey)
-
-	const responses = (msg.eventResponses || []).filter(r => getKeyAuthor(r.eventResponseMessageKey) !== authorID)
+export const updateMessageWithEventResponse = (msg: WAMessage, update: any) => {
+	const authorID = getKeyAuthor(update.eventResponseMessageKey || update.eventCreationMessageKey!)
+	const responses = (msg.eventResponses || []).filter(r => getKeyAuthor(r.eventResponseMessageKey! || (r as any).eventCreationMessageKey!) !== authorID)
 	responses.push(update)
-
 	msg.eventResponses = responses
 }
 
-type VoteAggregation = {
-	name: string
-	voters: string[]
-}
-
-/**
- * Aggregates all poll updates in a poll.
- * @param msg the poll creation message
- * @param meId your jid
- * @returns A list of options & their voters
- */
-export function getAggregateVotesInPollMessage(
-	{ message, pollUpdates }: Pick<WAMessage, 'pollUpdates' | 'message'>,
-	meId?: string
-) {
+export function getAggregateVotesInPollMessage({ message, pollUpdates }: WAMessage, meId?: string) {
 	const opts =
 		message?.pollCreationMessage?.options ||
 		message?.pollCreationMessageV2?.options ||
 		message?.pollCreationMessageV3?.options ||
 		[]
-	const voteHashMap = opts.reduce(
-		(acc, opt) => {
-			const hash = sha256(Buffer.from(opt.optionName || '')).toString()
-			acc[hash] = {
-				name: opt.optionName || '',
-				voters: []
-			}
-			return acc
-		},
-		{} as { [_: string]: VoteAggregation }
-	)
+	const voteHashMap = opts.reduce((acc, opt) => {
+		const hash = sha256(Buffer.from(opt.optionName || '')).toString()
+		acc[hash] = {
+			name: opt.optionName || '',
+			voters: [] as string[]
+		}
+		return acc
+	}, {} as { [hash: string]: { name: string; voters: string[] } })
 
 	for (const update of pollUpdates || []) {
 		const { vote } = update
@@ -1199,31 +1834,16 @@ export function getAggregateVotesInPollMessage(
 				data = voteHashMap[hash]
 			}
 
-			voteHashMap[hash]!.voters.push(getKeyAuthor(update.pollUpdateMessageKey, meId))
+			data!.voters.push(getKeyAuthor((update.pollUpdateMessageKey || (update as any).pollCreationMessageKey)!, meId))
 		}
 	}
 
 	return Object.values(voteHashMap)
 }
 
-type ResponseAggregation = {
-	response: string
-	responders: string[]
-}
-
-/**
- * Aggregates all event responses in an event message.
- * @param msg the event creation message
- * @param meId your jid
- * @returns A list of response types & their responders
- */
-export function getAggregateResponsesInEventMessage(
-	{ eventResponses }: Pick<WAMessage, 'eventResponses'>,
-	meId?: string
-) {
+export function getAggregateResponsesInEventMessage({ eventResponses }: WAMessage, meId?: string) {
 	const responseTypes = ['GOING', 'NOT_GOING', 'MAYBE']
-	const responseMap: { [_: string]: ResponseAggregation } = {}
-
+	const responseMap = {} as { [type: string]: { response: string; responders: string[] } }
 	for (const type of responseTypes) {
 		responseMap[type] = {
 			response: type,
@@ -1232,25 +1852,24 @@ export function getAggregateResponsesInEventMessage(
 	}
 
 	for (const update of eventResponses || []) {
-		const responseType = (update as any).eventResponse || 'UNKNOWN'
-		if (responseType !== 'UNKNOWN' && responseMap[responseType]) {
-			responseMap[responseType].responders.push(getKeyAuthor(update.eventResponseMessageKey, meId))
+		const responseType = (update as any).response || (update as any).eventResponse || update.eventResponseMessage?.response || 'UNKNOWN'
+		if (responseType !== 'UNKNOWN' && responseMap[responseType as string]) {
+			responseMap[responseType as string]!.responders.push(getKeyAuthor((update.eventResponseMessageKey || (update as any).eventCreationMessageKey)!, meId))
 		}
 	}
 
 	return Object.values(responseMap)
 }
 
-/** Given a list of message keys, aggregates them by chat & sender. Useful for sending read receipts in bulk */
 export const aggregateMessageKeysNotFromMe = (keys: WAMessageKey[]) => {
-	const keyMap: { [id: string]: { jid: string; participant: string | undefined; messageIds: string[] } } = {}
+	const keyMap: { [uqKey: string]: { jid: string; participant: string | undefined; messageIds: string[] } } = {}
 	for (const { remoteJid, id, participant, fromMe } of keys) {
 		if (!fromMe) {
 			const uqKey = `${remoteJid}:${participant || ''}`
 			if (!keyMap[uqKey]) {
 				keyMap[uqKey] = {
 					jid: remoteJid!,
-					participant: participant!,
+					participant: participant || undefined,
 					messageIds: []
 				}
 			}
@@ -1262,30 +1881,24 @@ export const aggregateMessageKeysNotFromMe = (keys: WAMessageKey[]) => {
 	return Object.values(keyMap)
 }
 
-type DownloadMediaMessageContext = {
-	reuploadRequest: (msg: WAMessage) => Promise<WAMessage>
-	logger: ILogger
-}
-
 const REUPLOAD_REQUIRED_STATUS = [410, 404]
 
-/**
- * Downloads the given message. Throws an error if it's not a media message
- */
 export const downloadMediaMessage = async <Type extends 'buffer' | 'stream'>(
 	message: WAMessage,
 	type: Type,
 	options: MediaDownloadOptions,
-	ctx?: DownloadMediaMessageContext
+	ctx?: {
+		logger: ILogger
+		reuploadRequest: (msg: WAMessage) => Promise<WAMessage>
+	}
 ) => {
-	const result = await downloadMsg().catch(async error => {
+	const result = await downloadMsg().catch(async (error) => {
 		if (
 			ctx &&
-			typeof error?.status === 'number' && // treat errors with status as HTTP failures requiring reupload
+			typeof error?.status === 'number' &&
 			REUPLOAD_REQUIRED_STATUS.includes(error.status as number)
 		) {
 			ctx.logger.info({ key: message.key }, 'sending reupload media request...')
-			// request reupload
 			message = await ctx.reuploadRequest(message)
 			const result = await downloadMsg()
 			return result
@@ -1335,7 +1948,6 @@ export const downloadMediaMessage = async <Type extends 'buffer' | 'stream'>(
 	}
 }
 
-/** Checks whether the given message is a media message; if it is returns the inner content */
 export const assertMediaContent = (content: proto.IMessage | null | undefined) => {
 	content = extractMessageContent(content)
 	const mediaContent =
@@ -1350,4 +1962,19 @@ export const assertMediaContent = (content: proto.IMessage | null | undefined) =
 	}
 
 	return mediaContent
+}
+
+export const shouldIncludeBizBinaryNode = (message: proto.IMessage): boolean => {
+	const normalized = normalizeMessageContent(message)
+	const hasValidInteractive =
+		normalized?.interactiveMessage &&
+		!normalized.interactiveMessage.carouselMessage &&
+		!normalized.interactiveMessage.collectionMessage &&
+		!normalized.interactiveMessage.shopStorefrontMessage
+	return !!(
+		normalized?.buttonsMessage ||
+		normalized?.interactiveMessage ||
+		normalized?.listMessage ||
+		hasValidInteractive
+	)
 }

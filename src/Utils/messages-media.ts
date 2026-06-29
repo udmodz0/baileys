@@ -10,7 +10,7 @@ import { join } from 'path'
 import { Readable, Transform } from 'stream'
 import { URL } from 'url'
 import { proto } from '../../WAProto/index.js'
-import { DEFAULT_ORIGIN, MEDIA_HKDF_KEY_MAPPING, MEDIA_PATH_MAP, type MediaType } from '../Defaults'
+import { DEFAULT_ORIGIN, MEDIA_HKDF_KEY_MAPPING, MEDIA_PATH_MAP, NEWSLETTER_MEDIA_PATH_MAP, type MediaType } from '../Defaults'
 import type {
 	BaileysEventMap,
 	DownloadableMessage,
@@ -31,19 +31,32 @@ import type { ILogger } from './logger'
 
 const getTmpFilesDirectory = () => tmpdir()
 
-const getImageProcessingLibrary = async () => {
+let imageProcessingLibrary: any
+export const getImageProcessingLibrary = async () => {
+	if (imageProcessingLibrary) {
+		return imageProcessingLibrary
+	}
 	//@ts-ignore
-	const [jimp, sharp] = await Promise.all([import('jimp').catch(() => {}), import('sharp').catch(() => {})])
+	const sharpModule = 'sharp'
+	const napiRsImageModule = '@napi-rs/image'
+	const jimpModule = 'jimp'
+	const [sharp, image, jimp] = await Promise.all([
+		import(sharpModule).catch(() => {}),
+		import(napiRsImageModule).catch(() => {}),
+		import(jimpModule).catch(() => {})
+	])
 
 	if (sharp) {
-		return { sharp }
+		imageProcessingLibrary = { sharp }
+	} else if (image) {
+		imageProcessingLibrary = { image }
+	} else if (jimp) {
+		imageProcessingLibrary = { jimp }
+	} else {
+		throw new Boom('No image processing library available')
 	}
 
-	if (jimp) {
-		return { jimp }
-	}
-
-	throw new Boom('No image processing library available')
+	return imageProcessingLibrary
 }
 
 export const hkdfInfoKey = (type: MediaType) => {
@@ -154,47 +167,52 @@ const spillToDisk = async (source: Readable | Buffer) => {
 }
 
 export const extractImageThumb = async (bufferOrFilePath: Readable | Buffer | string, width = 32) => {
-	let tmpPath: string | undefined
 	if (bufferOrFilePath instanceof Readable) {
-		tmpPath = await spillToDisk(bufferOrFilePath)
-		bufferOrFilePath = tmpPath
+		bufferOrFilePath = await toBuffer(bufferOrFilePath)
 	}
 
-	try {
-		const lib = await getImageProcessingLibrary()
-		if ('sharp' in lib && typeof lib.sharp?.default === 'function') {
-			const img = lib.sharp.default(bufferOrFilePath)
-			const dimensions = await img.metadata()
+	const lib = await getImageProcessingLibrary()
+	if ('sharp' in lib && typeof lib.sharp?.default === 'function') {
+		const img = lib.sharp.default(bufferOrFilePath)
+		const dimensions = await img.metadata()
 
-			const buffer = await img.resize(width).jpeg({ quality: 50 }).toBuffer()
-			return {
-				buffer,
-				original: {
-					width: dimensions.width,
-					height: dimensions.height
-				}
+		const buffer = await img.resize(width).jpeg({ quality: 50 }).toBuffer()
+		return {
+			buffer,
+			original: {
+				width: dimensions.width,
+				height: dimensions.height
 			}
-		} else if ('jimp' in lib) {
-			const jimpLib = lib.jimp as any
-			const jimp = await jimpLib.Jimp.read(bufferOrFilePath)
-			const dimensions = {
-				width: jimp.width,
-				height: jimp.height
-			}
-			const buffer = await jimp
-				.resize({ w: width, mode: jimpLib.ResizeStrategy.BILINEAR })
-				.getBuffer('image/jpeg', { quality: 50 })
-			return {
-				buffer,
-				original: dimensions
-			}
-		} else {
-			throw new Boom('No image processing library available')
 		}
-	} finally {
-		if (tmpPath) {
-			await fs.unlink(tmpPath).catch(() => {})
+	} else if ('image' in lib && lib.image?.Transformer) {
+		if (!Buffer.isBuffer(bufferOrFilePath)) {
+			bufferOrFilePath = await fs.readFile(bufferOrFilePath)
 		}
+		const img = new lib.image.Transformer(bufferOrFilePath)
+		const dimensions = await img.metadata()
+		const buffer = await img.resize(width, undefined, 0).jpeg(50)
+		return {
+			buffer,
+			original: {
+				width: dimensions.width,
+				height: dimensions.height
+			}
+		}
+	} else if ('jimp' in lib && lib.jimp?.Jimp) {
+		const jimp = await lib.jimp.Jimp.read(bufferOrFilePath)
+		const dimensions = {
+			width: jimp.width,
+			height: jimp.height
+		}
+		const buffer = await jimp
+			.resize({ w: width, mode: lib.jimp.ResizeStrategy.BILINEAR })
+			.getBuffer('image/jpeg', { quality: 50 })
+		return {
+			buffer,
+			original: dimensions
+		}
+	} else {
+		throw new Boom('No image processing library available')
 	}
 }
 
@@ -205,38 +223,38 @@ export const generateProfilePicture = async (
 	mediaUpload: WAMediaUpload,
 	dimensions?: { width: number; height: number }
 ) => {
-	let bufferOrFilePath: Buffer | string
-	let tmpPath: string | undefined
-
-	const { width: w = 640, height: h = 640 } = dimensions || {}
+	let buffer: Buffer
+	const { width: w = 720, height: h = 720 } = dimensions || {}
 
 	if (Buffer.isBuffer(mediaUpload)) {
-		bufferOrFilePath = mediaUpload
-	} else if ('url' in mediaUpload) {
-		bufferOrFilePath = mediaUpload.url.toString()
+		buffer = mediaUpload
 	} else {
-		tmpPath = await spillToDisk(mediaUpload.stream)
-		bufferOrFilePath = tmpPath
+		const { stream } = await getStream(mediaUpload)
+		buffer = await toBuffer(stream)
 	}
 
 	try {
 		const lib = await getImageProcessingLibrary()
-		let img: Promise<Buffer>
+		let img: Promise<Buffer> | Buffer
 		if ('sharp' in lib && typeof lib.sharp?.default === 'function') {
 			img = lib.sharp
-				.default(bufferOrFilePath)
+				.default(buffer)
 				.resize(w, h)
 				.jpeg({
-					quality: 50
+					quality: 80
 				})
 				.toBuffer()
-		} else if ('jimp' in lib) {
-			const jimpLib = lib.jimp as any
-			const jimp = await jimpLib.Jimp.read(bufferOrFilePath)
+		} else if ('image' in lib && lib.image?.Transformer) {
+			img = new lib.image
+				.Transformer(buffer)
+				.resize(w, h, 0)
+				.jpeg(80)
+		} else if ('jimp' in lib && lib.jimp?.Jimp) {
+			const jimp = await lib.jimp.Jimp.read(buffer)
 			const min = Math.min(jimp.width, jimp.height)
 			const cropped = jimp.crop({ x: 0, y: 0, w: min, h: min })
 
-			img = cropped.resize({ w, h, mode: jimpLib.ResizeStrategy.BILINEAR }).getBuffer('image/jpeg', { quality: 50 })
+			img = cropped.resize({ w, h, mode: lib.jimp.ResizeStrategy.BILINEAR }).getBuffer('image/jpeg', { quality: 80 })
 		} else {
 			throw new Boom('No image processing library available')
 		}
@@ -244,10 +262,8 @@ export const generateProfilePicture = async (
 		return {
 			img: await img
 		}
-	} finally {
-		if (tmpPath) {
-			await fs.unlink(tmpPath).catch(() => {})
-		}
+	} catch (error) {
+		throw error
 	}
 }
 
@@ -738,6 +754,10 @@ type MediaUploadResult = {
 	meta_hmac?: string
 	ts?: number
 	fbid?: number
+	thumbnail_info?: {
+		thumbnail_direct_path?: string
+		thumbnail_sha256?: string
+	}
 }
 
 export type UploadParams = {
@@ -884,11 +904,19 @@ export const getWAUploadToServer = (
 	{ customUploadHosts, fetchAgent, logger, options }: SocketConfig,
 	refreshMediaConn: (force: boolean) => Promise<MediaConnInfo>
 ): WAMediaUploadFunction => {
-	return async (filePath, { mediaType, fileEncSha256B64, timeoutMs }) => {
+	return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter }) => {
 		// send a query JSON to obtain the url & auth token to upload our media
 		let uploadInfo = await refreshMediaConn(false)
 
-		let urls: { mediaUrl: string; directPath: string; meta_hmac?: string; ts?: number; fbid?: number } | undefined
+		let urls: {
+			mediaUrl: string
+			directPath: string
+			meta_hmac?: string
+			ts?: number
+			fbid?: number
+			thumbnailDirectPath?: string
+			thumbnailSha256?: Uint8Array | string
+		} | undefined
 		const hosts = [...customUploadHosts, ...uploadInfo.hosts]
 
 		fileEncSha256B64 = encodeBase64EncodedStringForUpload(fileEncSha256B64)
@@ -919,7 +947,9 @@ export const getWAUploadToServer = (
 			logger.debug(`uploading to "${hostname}"`)
 
 			const auth = encodeURIComponent(uploadInfo.auth)
-			const url = `https://${hostname}${MEDIA_PATH_MAP[mediaType]}/${fileEncSha256B64}?auth=${auth}&token=${fileEncSha256B64}`
+			const mediaPathMap = newsletter ? NEWSLETTER_MEDIA_PATH_MAP : MEDIA_PATH_MAP
+			const serverThumb = newsletter ? '&server_thumb_gen=1' : ''
+			const url = `https://${hostname}${mediaPathMap[mediaType]}/${fileEncSha256B64}?auth=${auth}&token=${fileEncSha256B64}${serverThumb}`
 
 			let result: MediaUploadResult | undefined
 			try {
@@ -940,7 +970,9 @@ export const getWAUploadToServer = (
 						directPath: result.direct_path!,
 						meta_hmac: result.meta_hmac,
 						fbid: result.fbid,
-						ts: result.ts
+						ts: result.ts,
+						thumbnailDirectPath: result.thumbnail_info?.thumbnail_direct_path,
+						thumbnailSha256: result.thumbnail_info?.thumbnail_sha256
 					}
 					break
 				} else {
