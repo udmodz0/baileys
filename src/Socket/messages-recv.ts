@@ -1584,12 +1584,6 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
 	const handleMessage = async (node: BinaryNode) => {
 		const encNode = getBinaryNodeChild(node, 'enc')
-		// TODO: temporary fix for crashes and issues resulting of failed msmsg decryption
-		if (encNode?.attrs.type === 'msmsg') {
-			logger.debug({ key: node.attrs.key }, 'ignored msmsg')
-			await sendMessageAck(node, NACK_REASONS.MissingMessageSecret)
-			return
-		}
 
 		let acked = false
 
@@ -2064,7 +2058,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 			tcTokenIndexTimer = undefined
 			// Best-effort flush — may fail if store is already closed
 			try {
-				void Promise.resolve(flushTcTokenIndex()).catch(() => {})
+				void Promise.resolve(flushTcTokenIndex()).catch(() => { })
 			} catch {
 				/* ignore sync errors */
 			}

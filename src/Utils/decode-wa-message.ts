@@ -164,8 +164,10 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 
 	if (isPnUser(from) || isLidUser(from) || isHostedLidUser(from) || isHostedPnUser(from)) {
 		if (recipient && !isJidMetaAI(recipient)) {
-			if (!isMe(from) && !isMeLid(from)) {
-				throw new Boom('receipient present, but msg not from me', { data: stanza })
+			if (!isJidGroup(recipient) && !isJidBroadcast(recipient) && !isJidNewsletter(recipient)) {
+				if (!isMe(from) && !isMeLid(from)) {
+					throw new Boom('receipient present, but msg not from me', { data: stanza })
+				}
 			}
 
 			if (isMe(from) || isMeLid(from)) {
@@ -173,6 +175,7 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 			}
 
 			chatId = recipient
+			msgType = isJidGroup(chatId) ? 'group' : isJidBroadcast(chatId) ? 'peer_broadcast' : isJidNewsletter(chatId) ? 'newsletter' : 'chat'
 		} else {
 			// Peer-routed self stanzas (history sync, app-state sync, etc.) arrive
 			// with `from` set to our own device but no `recipient` attribute —
@@ -182,9 +185,9 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 			}
 
 			chatId = from
+			msgType = 'chat'
 		}
 
-		msgType = 'chat'
 		author = from
 	} else if (isJidGroup(from)) {
 		if (!participant) {
@@ -235,7 +238,7 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 			: undefined,
 		fromMe,
 		id: msgId,
-		participant,
+		participant: participant || (isJidGroup(chatId) ? author : undefined),
 		participantAlt: isJidGroup(chatId) ? addressingContext.senderAlt : undefined,
 		participantUsername: stanza.attrs.participant ? stanza.attrs.participant_username : undefined,
 		addressingMode: addressingContext.addressingMode,
@@ -323,9 +326,10 @@ export const decryptMessageNode = (
 								break
 							case 'pkmsg':
 							case 'msg':
+							case 'msmsg':
 								msgBuffer = await repository.decryptMessage({
 									jid: decryptionJid,
-									type: e2eType,
+									type: e2eType === 'msmsg' ? 'msg' : e2eType,
 									ciphertext: content
 								})
 								break
