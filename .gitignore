@@ -10,3 +10,4 @@ yarn-error.log*
 .vscode/
 package-lock.json
 dnuzi-baileys-0.0.7
+baileys.wiki-site
