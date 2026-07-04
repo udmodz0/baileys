@@ -11,6 +11,7 @@ import {
 	STATUS_EXPIRY_SECONDS
 } from '../Defaults'
 import type {
+	LIDMigrationUpdate,
 	GroupParticipant,
 	MessageReceiptType,
 	MessageRelayOptions,
@@ -75,6 +76,7 @@ import {
 	getBinaryNodeChildren,
 	getBinaryNodeChildString,
 	getBinaryNodeChildUInt,
+	isHostedLidUser,
 	isJidGroup,
 	isJidNewsletter,
 	isJidStatusBroadcast,
@@ -87,6 +89,7 @@ import {
 } from '../WABinary'
 import { extractGroupMetadata } from './groups'
 import { makeMessagesSocket } from './messages-send'
+import { makeShortcakeFlow } from '../Utils/shortcake'
 
 type MexGqlData = Record<string, unknown>
 
@@ -142,6 +145,20 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
 	/** this mutex ensures that each retryRequest will wait for the previous one to finish */
 	const retryMutex = makeMutex()
+
+	/** Shortcake passkey flow - only active when signPasskeyAssertion is provided */
+	const shortcakeFlow = config.signPasskeyAssertion
+		? makeShortcakeFlow({
+				logger: logger.child({ mod: 'shortcake' }),
+				query,
+				signAssertion: config.signPasskeyAssertion,
+				getCreds: () => authState.creds,
+				updateCreds: patch => ev.emit('creds.update', patch),
+				deviceType: undefined, // default: CHROME
+				emitVerificationCode: code => logger.info({ code }, 'shortcake verification code'),
+				emitPrologueSent: () => ev.emit('connection.update', { passkeyRequired: { hasSigner: true } })
+		  })
+		: null
 
 	const msgRetryCache =
 		config.msgRetryCounterCache ||
@@ -1064,6 +1081,27 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				}
 
 				break
+			case 'passkey_prologue_request':
+				if (shortcakeFlow) {
+					try {
+						await shortcakeFlow.handleIncomingNotification(node)
+					} catch (error) {
+						logger.error({ error }, 'error in shortcake passkey prologue')
+					}
+				} else {
+					logger.warn('server requested passkey but signPasskeyAssertion is not configured')
+					ev.emit('connection.update', { passkeyRequired: { hasSigner: false } })
+				}
+				break
+			case 'crsc_continuation':
+				if (shortcakeFlow) {
+					try {
+						await shortcakeFlow.handleIncomingNotification(node)
+					} catch (error) {
+						logger.error({ error }, 'error in shortcake crsc_continuation')
+					}
+				}
+				break
 			case 'server_sync':
 				const update = getBinaryNodeChild(node, 'collection')
 				if (update) {
@@ -1129,13 +1167,24 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				break
 			case 'link_code_companion_reg':
 				const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg')
-				const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'))
-				const primaryIdentityPublicKey = toRequiredBuffer(
-					getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')
+				const refBuffer = getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref')
+				const primaryIdentityPublicKeyBuffer = getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')
+				const primaryEphemeralPublicKeyWrappedBuffer = getBinaryNodeChildBuffer(
+					linkCodeCompanionReg,
+					'link_code_pairing_wrapped_primary_ephemeral_pub'
 				)
-				const primaryEphemeralPublicKeyWrapped = toRequiredBuffer(
-					getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_wrapped_primary_ephemeral_pub')
-				)
+				if (
+					refBuffer === undefined ||
+					primaryIdentityPublicKeyBuffer === undefined ||
+					primaryEphemeralPublicKeyWrappedBuffer === undefined
+				) {
+					logger.debug({ id: node.attrs.id, type: node.attrs.type }, 'skipping empty link code companion registration')
+					break
+				}
+
+				const ref = toRequiredBuffer(refBuffer)
+				const primaryIdentityPublicKey = toRequiredBuffer(primaryIdentityPublicKeyBuffer)
+				const primaryEphemeralPublicKeyWrapped = toRequiredBuffer(primaryEphemeralPublicKeyWrappedBuffer)
 				const codePairingPublicKey = await decipherLinkPublicKey(primaryEphemeralPublicKeyWrapped)
 				const companionSharedKey = Curve.sharedKey(
 					authState.creds.pairingEphemeralKeyPair.private,
@@ -1839,8 +1888,51 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		}
 	}
 
+	const handleLidRefreshAck = async (attrs: BinaryNode['attrs']) => {
+		// NOTE: Yes, it is a string right from the WhatsApp x_x
+		const refreshLidTrue = 'true'
+		if (!config.enableLidMigrationSafety || attrs['refresh_lid'] !== refreshLidTrue)
+			return
+
+		const oldLid = attrs.from || attrs.remoteJid
+		if (!oldLid || (!isLidUser(oldLid) && !isHostedLidUser(oldLid))) {
+			logger.warn({ attrs }, `received 'refresh_lid' ack without a LID sender`)
+			return
+		}
+
+		let pn: string | undefined
+		let newLid: string | undefined
+
+		try {
+			pn = (await signalRepository.lidMapping.getPNForLID(oldLid)) || undefined
+
+			if (pn && config.refreshMappingOnLidMigration) {
+				const refreshedLid = await signalRepository.lidMapping.getLIDForPN(pn, { force: true })
+				if (refreshedLid && !areJidsSameUser(refreshedLid, oldLid)) {
+					newLid = refreshedLid
+					await signalRepository
+						.migrateSession(pn, newLid)
+						.catch(err => logger.warn({ err, pn, oldLid, newLid }, `failed to migrate Signal session after 'refresh_lid' ack`))
+				}
+			}
+		} catch (err) {
+			logger.warn({ err, oldLid }, `failed to refresh LID mapping after 'refresh_lid' ack`)
+		}
+
+		const migration: LIDMigrationUpdate = {
+			oldLid,
+			reason: 'ack-refresh-lid',
+			pn,
+			newLid,
+			messageId: attrs.id,
+		}
+
+		ev.emit('lid-migration.update', migration)
+	}
+
 	const handleBadAck = async ({ attrs }: BinaryNode) => {
 		const key: WAMessageKey = { remoteJid: attrs.from, fromMe: true, id: attrs.id }
+		await handleLidRefreshAck(attrs)
 
 		// WARNING: REFRAIN FROM ENABLING THIS FOR NOW. IT WILL CAUSE A LOOP
 		// // current hypothesis is that if pash is sent in the ack

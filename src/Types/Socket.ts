@@ -6,6 +6,7 @@ import type { AuthenticationState, LIDMapping, SignalAuthState, TransactionCapab
 import type { GroupMetadata } from './GroupMetadata'
 import { type MediaConnInfo, type WAMessageKey } from './Message'
 import type { SignalRepositoryWithLIDStore } from './Signal'
+import type { ShortcakeAssertionSigner } from '../Utils/shortcake'
 
 export type WAVersion = [number, number, number]
 export type WABrowserDescription = [string, string, string]
@@ -109,6 +110,12 @@ export type SocketConfig = {
 	/** Enable recent message caching for retry handling */
 	enableRecentMessageCache: boolean
 
+	/** Handle ACKs with 'refresh_lid': 'true', emit 'lid-migration.update' */
+	enableLidMigrationSafety: boolean
+
+	/** Force-refresh PN-->LID mappings when a refresh_lid ACK is received */
+	refreshMappingOnLidMigration: boolean
+
 	/**
 	 * Returns if a jid should be ignored,
 	 * no event for that jid will be triggered.
@@ -150,4 +157,13 @@ export type SocketConfig = {
 		logger: ILogger,
 		pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 	) => SignalRepositoryWithLIDStore
+
+	/**
+	 * External WebAuthn signer. Configuring it enables handling a server-forced
+	 * passkey ("Shortcake") prologue, e.g. when the server demands a passkey
+	 * right after a successful pairing-code `companion_finish`. Called with the
+	 * server's request options; returns the assertion + credential id. The
+	 * credential source (real/virtual authenticator) stays outside the library.
+	 */
+	signPasskeyAssertion?: ShortcakeAssertionSigner
 }

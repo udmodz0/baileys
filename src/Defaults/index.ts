@@ -86,6 +86,8 @@ export const DEFAULT_CONNECTION_CONFIG: SocketConfig = {
 	generateHighQualityLinkPreview: true,
 	enableAutoSessionRecreation: true,
 	enableRecentMessageCache: true,
+	enableLidMigrationSafety: true,
+	refreshMappingOnLidMigration: true,
 	options: {},
 	appStateMacVerification: {
 		patch: false,

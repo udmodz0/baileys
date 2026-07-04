@@ -24,6 +24,18 @@ export type LIDMapping = {
 	lid: string
 }
 
+export type LIDMigrationUpdate = {
+	oldLid: string
+	newLid?: string
+	pn?: string
+	messageId?: string
+	reason: 'ack-refresh-lid'
+}
+
+export type OptionsWithForce = {
+	force?: boolean
+}
+
 export type LTHashState = {
 	version: number
 	hash: Buffer
