@@ -1078,6 +1078,20 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	}
 
 	/**
+	 * Save contact inside WhatsApp (cloud storage, not device address book)
+	 */
+	const saveContact = (name: string, phoneNumber: string) => {
+		const jid = phoneNumber.includes('@') ? phoneNumber : `${phoneNumber}@s.whatsapp.net`
+		const normalizedJid = jidNormalizedUser(jid)
+		return addOrEditContact(normalizedJid, {
+			fullName: name,
+			firstName: name.split(' ')[0] || name,
+			pnJid: normalizedJid,
+			saveOnPrimaryAddressbook: false
+		})
+	}
+
+	/**
 	 * Remove Contact
 	 */
 	const removeContact = (jid: string) => {
@@ -1511,6 +1525,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		cleanDirtyBits,
 		addOrEditContact,
 		removeContact,
+		saveContact,
 		placeholderResendCache,
 		addLabel,
 		addChatLabel,
