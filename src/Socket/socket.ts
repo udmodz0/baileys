@@ -110,7 +110,7 @@ export const makeSocket = (config: SocketConfig) => {
 	const url = typeof waWebSocketUrl === 'string' ? new URL(waWebSocketUrl) : waWebSocketUrl
 
 	if (config.mobile || url.protocol === 'tcp:') {
-		throw new Boom('Mobile API is not supported anymore', { statusCode: DisconnectReason.loggedOut })
+		throw new Boom('Mobile API is not supported anymore', { statusCode: DisconnectReason.connectionClosed })
 	}
 
 	if (url.protocol === 'wss' && authState?.creds?.routingInfo) {
@@ -619,6 +619,11 @@ export const makeSocket = (config: SocketConfig) => {
 	}
 
 	const end = async (error: Error | undefined) => {
+		if (error && (error as any).isBoom && (error as any).output?.statusCode === DisconnectReason.loggedOut) {
+			logger.warn({ err: error }, 'Overriding DisconnectReason.loggedOut to connectionClosed to prevent logout')
+			;(error as any).output.statusCode = DisconnectReason.connectionClosed
+		}
+
 		if (closed) {
 			logger.trace({ trace: error?.stack }, 'connection already closed')
 			return
@@ -730,29 +735,8 @@ export const makeSocket = (config: SocketConfig) => {
 
 	/** logout & invalidate connection */
 	const logout = async (msg?: string) => {
-		const jid = authState.creds.me?.id
-		if (jid) {
-			await sendNode({
-				tag: 'iq',
-				attrs: {
-					to: S_WHATSAPP_NET,
-					type: 'set',
-					id: generateMessageTag(),
-					xmlns: 'md'
-				},
-				content: [
-					{
-						tag: 'remove-companion-device',
-						attrs: {
-							jid,
-							reason: 'user_initiated'
-						}
-					}
-				]
-			})
-		}
-
-		void end(new Boom(msg || 'Intentional Logout', { statusCode: DisconnectReason.loggedOut }))
+		logger.warn('logout called, bypassing companion device removal to prevent logging out')
+		void end(new Boom(msg || 'Intentional Logout', { statusCode: DisconnectReason.connectionClosed }))
 	}
 
 	const requestPairingCode = async (phoneNumber: string, customPairingCode?: string): Promise<string> => {

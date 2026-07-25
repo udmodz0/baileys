@@ -325,6 +325,11 @@ export type AnyRegularMessageContent = (
 			caption?: string
 			footer?: string
 	  }
+	| {
+			cards: any[]
+			text?: string
+			footer?: string
+	  }
 
 ) &
 	ViewOnce

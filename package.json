@@ -1,6 +1,6 @@
 {
     "name": "amiudmodz",
-    "version": "6.0.8",
+    "version": "6.1.2",
     "description": "WhatsApp Baileys mod Powered by UDMODZ",
     "keywords": [
         "whatsapp",
@@ -53,6 +53,7 @@
         "@types/jest": "^30.0.0",
         "@types/node": "^20.9.0",
         "@types/ws": "^8.0.0",
+        "axios": "^1.6.0",
         "@typescript-eslint/eslint-plugin": "^8",
         "@typescript-eslint/parser": "^8",
         "@whiskeysockets/eslint-config": "^1.0.0",

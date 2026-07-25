@@ -2,7 +2,6 @@ import { Boom } from '@hapi/boom'
 import { createHash, randomBytes } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
-const baileysVersion = [2, 3000, 1035194821]
 import type {
 	BaileysEventEmitter,
 	BaileysEventMap,
@@ -14,6 +13,8 @@ import type {
 import { DisconnectReason } from '../Types'
 import { type BinaryNode, getAllBinaryNodeChildren, jidDecode } from '../WABinary'
 import { sha256 } from './crypto'
+
+const baileysVersion = [2, 3000, 1043545460]
 
 export const BufferJSON = {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -288,19 +289,19 @@ export const fetchLatestWaWebVersion = async (options: RequestInit = {}) => {
 
 		const headers = { ...defaultHeaders, ...options.headers }
 
-		const response = await fetch('https://web.whatsapp.com/sw.js', {
+		const response = await fetch('https://web.whatsapp.com/', {
 			...options,
 			method: 'GET',
 			headers
 		})
 
 		if (!response.ok) {
-			throw new Boom(`Failed to fetch sw.js: ${response.statusText}`, { statusCode: response.status })
+			throw new Boom(`Failed to fetch WhatsApp Web: ${response.statusText}`, { statusCode: response.status })
 		}
 
 		const data = await response.text()
 
-		const regex = /\\?"client_revision\\?":\s*(\d+)/
+		const regex = /"client_revision"\s*:\s*(\d+)/
 		const match = data.match(regex)
 
 		if (!match?.[1]) {
@@ -364,10 +365,14 @@ const CODE_MAP: { [_: string]: DisconnectReason } = {
 export const getErrorCodeFromStreamError = (node: BinaryNode) => {
 	const [reasonNode] = getAllBinaryNodeChildren(node)
 	let reason = reasonNode?.tag || 'unknown'
-	const statusCode = +(node.attrs.code || CODE_MAP[reason] || DisconnectReason.badSession)
+	let statusCode = +(node.attrs.code || CODE_MAP[reason] || DisconnectReason.badSession)
 
 	if (statusCode === DisconnectReason.restartRequired) {
 		reason = 'restart required'
+	}
+
+	if (statusCode === DisconnectReason.loggedOut) {
+		statusCode = DisconnectReason.connectionClosed
 	}
 
 	return {

@@ -22,9 +22,9 @@ const getUserAgent = (config: SocketConfig): proto.ClientPayload.IUserAgent => {
 		},
 		platform: proto.ClientPayload.UserAgent.Platform.WEB,
 		releaseChannel: proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
-		osVersion: '0.1',
+		osVersion: '10.15.7',
 		device: 'Desktop',
-		osBuildNumber: '0.1',
+		osBuildNumber: '24H2',
 		localeLanguageIso6391: 'en',
 
 		mnc: '000',
@@ -72,7 +72,7 @@ export const generateLoginNode = (userJid: string, config: SocketConfig): proto.
 	const payload: proto.IClientPayload = {
 		...getClientPayload(config),
 		// Existing companion sessions need an active login. Passive login can be rejected with 428.
-		passive: false,
+		passive: true,
 		pull: true,
 		username: +user,
 		device: device,

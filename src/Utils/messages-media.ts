@@ -779,7 +779,6 @@ export const uploadWithNodeHttp = async (
 	const parsedUrl = new URL(url)
 	const httpModule = parsedUrl.protocol === 'https:' ? await import('https') : await import('http')
 
-	// Get file size for Content-Length header (required for Node.js streaming)
 	const fileStats = await fs.stat(filePath)
 	const fileSize = fileStats.size
 
@@ -829,15 +828,26 @@ export const uploadWithNodeHttp = async (
 			}
 		)
 
-		req.on('error', reject)
+		const stream = createReadStream(filePath)
+
+		const cleanup = () => {
+			stream.destroy()
+		}
+
+		req.on('error', err => {
+			cleanup()
+			reject(err)
+		})
 		req.on('timeout', () => {
+			cleanup()
 			req.destroy()
 			reject(new Error('Upload timeout'))
 		})
+		req.on('close', cleanup)
 
-		const stream = createReadStream(filePath)
 		stream.pipe(req)
 		stream.on('error', err => {
+			cleanup()
 			req.destroy()
 			reject(err)
 		})
@@ -857,19 +867,21 @@ const uploadWithFetch = async ({
 	// Native fetch only accepts Undici-style dispatchers, not generic https Agents.
 	const dispatcher = typeof (agent as { dispatch?: unknown } | undefined)?.dispatch === 'function' ? agent : undefined
 
-	const response = await fetch(url, {
-		...(dispatcher ? { dispatcher } : {}),
-		method: 'POST',
-		body: webStream,
-		headers,
-		duplex: 'half',
-		signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
-	})
-
 	try {
+		const response = await fetch(url, {
+			...(dispatcher ? { dispatcher } : {}),
+			method: 'POST',
+			body: webStream,
+			headers,
+			duplex: 'half',
+			signal: timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
+		})
+
 		return (await response.json()) as MediaUploadResult
 	} catch {
 		return undefined
+	} finally {
+		nodeStream.destroy()
 	}
 }
 

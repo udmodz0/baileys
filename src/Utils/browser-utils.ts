@@ -18,9 +18,10 @@ const PLATFORM_MAP = {
 
 export const Browsers: BrowsersMap = {
 	ubuntu: browser => ['Ubuntu', browser, '22.04.4'],
-	macOS: browser => ['Mac OS', browser, '14.4.1'],
-	baileys: browser => ['Baileys', browser, '6.5.0'],
-	windows: browser => ['Windows', browser, '10.0.22631'],
+	macOS: browser => ['Mac OS', browser, '14.7.6'],
+	/** Stealth preset — masquerades as Mac OS Safari, avoids exposing library name */
+	baileys: browser => ['Mac OS', browser, '14.7.6'],
+	windows: browser => ['Windows', browser, '10.0.26100'],
 	/** The appropriate browser based on your OS & release */
 	appropriate: browser => [PLATFORM_MAP[platform()] || 'Ubuntu', browser, release()]
 }

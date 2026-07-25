@@ -6,13 +6,14 @@ const wMexQuery = (
 	variables: Record<string, unknown>,
 	queryId: string,
 	query: (node: BinaryNode) => Promise<BinaryNode>,
-	generateMessageTag: () => string
+	generateMessageTag: () => string,
+	queryType: 'get' | 'set' = 'get'
 ) => {
 	return query({
 		tag: 'iq',
 		attrs: {
 			id: generateMessageTag(),
-			type: 'get',
+			type: queryType,
 			to: S_WHATSAPP_NET,
 			xmlns: 'w:mex'
 		},
@@ -31,9 +32,10 @@ export const executeWMexQuery = async <T>(
 	queryId: string,
 	dataPath: string,
 	query: (node: BinaryNode) => Promise<BinaryNode>,
-	generateMessageTag: () => string
+	generateMessageTag: () => string,
+	queryType: 'get' | 'set' = 'get'
 ): Promise<T> => {
-	const result = await wMexQuery(variables, queryId, query, generateMessageTag)
+	const result = await wMexQuery(variables, queryId, query, generateMessageTag, queryType)
 	const child = getBinaryNodeChild(result, 'result')
 	if (child?.content) {
 		const data = JSON.parse(child.content.toString())
