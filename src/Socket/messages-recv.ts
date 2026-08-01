@@ -588,7 +588,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		await query(stanza)
 	}
 
-	const sendRetryRequest = async (node: BinaryNode, forceIncludeKeys = false) => {
+	const sendRetryRequest = async (node: BinaryNode, forceIncludeKeys = false, decryptionError?: string) => {
 		const { fullMessage } = decodeMessageNode(node, authState.creds.me!.id, authState.creds.me!.lid || '')
 		const { key: msgKey } = fullMessage
 		const msgId = msgKey.id!
@@ -631,23 +631,38 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		let shouldRecreateSession = false
 		let recreateReason = ''
 
-		if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1) {
-			try {
-				// Check if we have a session with this JID
-				const sessionId = signalRepository.jidToSignalProtocolAddress(fromJid)
-				const hasSession = await signalRepository.validateSession(fromJid)
-				const result = messageRetryManager.shouldRecreateSession(fromJid, hasSession.exists)
-				shouldRecreateSession = result.recreate
-				recreateReason = result.reason
+		const isSessionCorrupted = !!(decryptionError && (
+			decryptionError.toLowerCase().includes('session') ||
+			decryptionError.toLowerCase().includes('key') ||
+			decryptionError.toLowerCase().includes('signature') ||
+			decryptionError.toLowerCase().includes('mac') ||
+			decryptionError.toLowerCase().includes('decrypt')
+		))
 
-				if (shouldRecreateSession) {
-					logger.debug({ fromJid, retryCount, reason: recreateReason }, 'recreating session for retry')
-					// Delete existing session to force recreation
-					await authState.keys.set({ session: { [sessionId]: null } })
-					forceIncludeKeys = true
+		if (enableAutoSessionRecreation) {
+			if (retryCount > 1 || isSessionCorrupted) {
+				try {
+					// Check if we have a session with this JID
+					const sessionId = signalRepository.jidToSignalProtocolAddress(fromJid)
+					const hasSession = await signalRepository.validateSession(fromJid)
+					const result = messageRetryManager
+						? messageRetryManager.shouldRecreateSession(fromJid, hasSession.exists)
+						: { recreate: true, reason: 'No messageRetryManager' }
+
+					shouldRecreateSession = result.recreate || isSessionCorrupted
+					recreateReason = isSessionCorrupted
+						? `proactive session repair on decryption error: ${decryptionError}`
+						: result.reason
+
+					if (shouldRecreateSession) {
+						logger.debug({ fromJid, retryCount, reason: recreateReason }, 'recreating session for retry')
+						// Delete existing session to force recreation
+						await authState.keys.set({ session: { [sessionId]: null } })
+						forceIncludeKeys = true
+					}
+				} catch (error) {
+					logger.warn({ error, fromJid }, 'failed to check session recreation')
 				}
-			} catch (error) {
-				logger.warn({ error, fromJid }, 'failed to check session recreation')
 			}
 		}
 
@@ -1761,7 +1776,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 								}
 
 								const encNode = getBinaryNodeChild(node, 'enc')
-								await sendRetryRequest(node, !encNode)
+								await sendRetryRequest(node, !encNode, msg.messageStubParameters?.[0])
 								if (retryRequestDelayMs) {
 									await delay(retryRequestDelayMs)
 								}

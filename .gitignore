@@ -11,3 +11,4 @@ yarn-error.log*
 package-lock.json
 dnuzi-baileys-0.0.7
 baileys.wiki-site
+temp_packages

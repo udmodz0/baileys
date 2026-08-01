@@ -166,4 +166,10 @@ export type SocketConfig = {
 	 * credential source (real/virtual authenticator) stays outside the library.
 	 */
 	signPasskeyAssertion?: ShortcakeAssertionSigner
+
+	/**
+	 * Anti-ban configuration options.
+	 * If not set to false, the socket will be automatically wrapped with `baileys-antiban` middleware.
+	 */
+	antiban?: boolean | any
 }

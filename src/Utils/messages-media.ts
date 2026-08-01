@@ -359,23 +359,38 @@ export const getStream = async (item: WAMediaUpload, opts?: RequestInit & { maxC
 		return { stream: createReadStream(tmpPath), type: 'file', spilledPath: tmpPath } as any
 	}
 
-	if ('stream' in item) {
-		return { stream: item.stream, type: 'readable' } as any
+	if (typeof item === 'object' && item !== null) {
+		if ('stream' in item) {
+			return { stream: item.stream, type: 'readable' } as any
+		}
+		if (item.url) {
+			const urlStr = item.url.toString()
+			if (urlStr.startsWith('data:')) {
+				const buffer = Buffer.from(urlStr.split(',')[1]!, 'base64')
+				const tmpPath = await spillToDisk(buffer)
+				return { stream: createReadStream(tmpPath), type: 'file', spilledPath: tmpPath } as any
+			}
+			if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
+				return { stream: await getHttpStream(item.url, opts), type: 'remote' } as any
+			}
+			return { stream: createReadStream(item.url), type: 'file' } as any
+		}
 	}
 
-	const urlStr = item.url.toString()
-
-	if (urlStr.startsWith('data:')) {
-		const buffer = Buffer.from(urlStr.split(',')[1]!, 'base64')
-		const tmpPath = await spillToDisk(buffer)
-		return { stream: createReadStream(tmpPath), type: 'file', spilledPath: tmpPath } as any
+	if (typeof item === 'string' || item instanceof URL) {
+		const urlStr = item.toString()
+		if (urlStr.startsWith('data:')) {
+			const buffer = Buffer.from(urlStr.split(',')[1]!, 'base64')
+			const tmpPath = await spillToDisk(buffer)
+			return { stream: createReadStream(tmpPath), type: 'file', spilledPath: tmpPath } as any
+		}
+		if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
+			return { stream: await getHttpStream(item, opts), type: 'remote' } as any
+		}
+		return { stream: createReadStream(item), type: 'file' } as any
 	}
 
-	if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
-		return { stream: await getHttpStream(item.url, opts), type: 'remote' } as any
-	}
-
-	return { stream: createReadStream(item.url), type: 'file' } as any
+	throw new Error('Unsupported media item type')
 }
 
 /** generates a thumbnail for a given media, if required */
@@ -940,19 +955,10 @@ export const getWAUploadToServer = (
 			return Array.isArray(hdrs) ? Object.fromEntries(hdrs) : (hdrs as Record<string, string>)
 		})()
 
-		let fileSize: number
-		try {
-			fileSize = (await fs.stat(filePath)).size
-		} catch {
-			fileSize = 0
-		}
-
 		const headers = {
 			...customHeaders,
 			'Content-Type': 'application/octet-stream',
-			'Content-Length': fileSize.toString(),
-			Origin: DEFAULT_ORIGIN,
-			'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+			Origin: DEFAULT_ORIGIN
 		}
 
 		for (const { hostname } of hosts) {

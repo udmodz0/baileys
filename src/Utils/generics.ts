@@ -14,7 +14,7 @@ import { DisconnectReason } from '../Types'
 import { type BinaryNode, getAllBinaryNodeChildren, jidDecode } from '../WABinary'
 import { sha256 } from './crypto'
 
-const baileysVersion = [2, 3000, 1043545460]
+const baileysVersion = [2, 3000, 1043857760]
 
 export const BufferJSON = {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
