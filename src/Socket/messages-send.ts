@@ -140,7 +140,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					content: [{ tag: 'media_conn', attrs: {} }]
 				})
 				const mediaConnNode = getBinaryNodeChild(result, 'media_conn')!
-				// TODO: explore full length of data that whatsapp provides
 				const node: MediaConnInfo = {
 					hosts: getBinaryNodeChildren(mediaConnNode, 'host').map(({ attrs }) => ({
 						hostname: attrs.hostname!,
@@ -230,7 +229,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	/** Bulk read messages. Keys can be from different chats & participants */
 	const readMessages = async (keys: WAMessageKey[]) => {
 		const privacySettings = await fetchPrivacySettings()
-		// based on privacy settings, we have to change the read type
 		const readType = privacySettings.readreceipts === 'all' ? 'read' : 'read-self'
 		await sendReceipts(keys, readType)
 	}
@@ -673,28 +671,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			const mediaType = getMediaType(message)
 			if (mediaType) {
 				extraAttrs['mediatype'] = mediaType
-			}
-
-			// AUTO-INJECT BOT NODES FOR HTML & BOT-FORWARDED PAYLOADS
-			const isBotForwarded = !!message.botForwardedMessage || !!message.richResponseMessage
-			if (isBotForwarded) {
-				if (!additionalNodes) {
-					additionalNodes = []
-				}
-				const hasBotNode = additionalNodes.some(node => node.tag === 'bot')
-				if (!hasBotNode) {
-					additionalNodes.push({
-						tag: 'bot',
-						attrs: {
-							biz_bot: '1',
-							bot_forward: '1'
-						}
-					})
-				}
-				if (!additionalAttributes) {
-					additionalAttributes = {}
-				}
-				additionalAttributes['biz_bot'] = '1'
 			}
 
 			if (isNewsletter) {
@@ -1161,8 +1137,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		const normalizedMessage = normalizeMessageContent(message)
 		if (!normalizedMessage) return 'text'
 
+		// Bot Forwarded and Rich Response messages MUST be typed as 'text' on the wire
 		if (normalizedMessage.botForwardedMessage || normalizedMessage.richResponseMessage) {
-			return 'interactive'
+			return 'text'
 		}
 
 		if (normalizedMessage.reactionMessage || normalizedMessage.encReactionMessage) {
@@ -1224,8 +1201,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			return 'interactive'
 		} else if (innerMsg.interactiveResponseMessage) {
 			return 'native_flow_response'
-		} else if (innerMsg.richResponseMessage || message.botForwardedMessage) {
-			return 'rich_response'
 		} else if (innerMsg.commentMessage) {
 			return 'comment'
 		} else if (innerMsg.stickerPackMessage) {
