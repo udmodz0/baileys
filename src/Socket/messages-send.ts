@@ -1,5 +1,6 @@
 import NodeCache from '@cacheable/node-cache'
 import { Boom } from '@hapi/boom'
+import crypto from 'crypto'
 import { proto } from '../../WAProto/index.js'
 import { BIZ_BOT_SUPPORT_PAYLOAD, DEFAULT_CACHE_TTLS, WA_DEFAULT_EPHEMERAL } from '../Defaults'
 import type {
@@ -101,30 +102,20 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 	const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping)
 
-	/**
-	 * Set of tctoken storage JIDs with a fire-and-forget `issuePrivacyTokens` IQ in flight.
-	 * Prevents duplicate IQs from rapid back-to-back sends before `senderTimestamp` persists.
-	 * Entries are always removed in `.finally()`, so the set is bounded by concurrency.
-	 */
 	const inFlightTcTokenIssuance = new Set<string>()
 
 	const userDevicesCache =
 		config.userDevicesCache ||
 		new NodeCache<JidWithDevice[]>({
-			stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES, // 5 minutes
+			stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES,
 			useClones: false
 		})
-	/** Serializes writes to userDevicesCache across USync refresh and device-notification handling. */
 	const devicesMutex = makeMutex()
 
-	// Initialize message retry manager if enabled
 	const messageRetryManager = enableRecentMessageCache ? new MessageRetryManager(logger, maxMsgRetryCount) : null
-
-	// Prevent race conditions in Signal session encryption by user
 	const encryptionMutex = makeKeyedMutex()
 
 	let mediaConn: Promise<MediaConnInfo> | undefined
-	/** Per-socket media host; updated whenever media_conn is fetched. Defaults to the public WhatsApp host. */
 	let mediaHost: string = DEF_MEDIA_HOST
 	const refreshMediaConn = async (forceGet = false): Promise<MediaConnInfo> => {
 		const media = await mediaConn
@@ -161,10 +152,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		return mediaConn!
 	}
 
-	/**
-	 * generic send receipt function
-	 * used for receipts of phone call, read, delivery etc.
-	 * */
 	const sendReceipt = async (
 		jid: string,
 		participant: string | undefined,
@@ -218,7 +205,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		await sendNode(node)
 	}
 
-	/** Correctly bulk send receipts to multiple chats, participants */
 	const sendReceipts = async (keys: WAMessageKey[], type: MessageReceiptType) => {
 		const recps = aggregateMessageKeysNotFromMe(keys)
 		for (const { jid, participant, messageIds } of recps) {
@@ -226,19 +212,16 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		}
 	}
 
-	/** Bulk read messages. Keys can be from different chats & participants */
 	const readMessages = async (keys: WAMessageKey[]) => {
 		const privacySettings = await fetchPrivacySettings()
 		const readType = privacySettings.readreceipts === 'all' ? 'read' : 'read-self'
 		await sendReceipts(keys, readType)
 	}
 
-	/** Device info with wire JID */
 	type DeviceWithJid = JidWithDevice & {
 		jid: string
 	}
 
-	/** Fetch all the devices we've to send a message to */
 	const getUSyncDevices = async (
 		jids: string[],
 		useCache: boolean,
@@ -408,9 +391,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		return deviceResults
 	}
 
-	/**
-	 * Update Member Label
-	 */
 	const updateMemberLabel = (jid: string, memberLabel: string) => {
 		return relayMessage(
 			jid,
@@ -1137,7 +1117,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		const normalizedMessage = normalizeMessageContent(message)
 		if (!normalizedMessage) return 'text'
 
-		// Bot Forwarded and Rich Response messages MUST be typed as 'text' on the wire
+		// Interactive Meta HTML payloads must route through 'text' envelope stanzas on WhatsApp's wire
 		if (normalizedMessage.botForwardedMessage || normalizedMessage.richResponseMessage) {
 			return 'text'
 		}
@@ -1201,6 +1181,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			return 'interactive'
 		} else if (innerMsg.interactiveResponseMessage) {
 			return 'native_flow_response'
+		} else if (innerMsg.richResponseMessage || message.botForwardedMessage) {
+			return 'rich_response'
 		} else if (innerMsg.commentMessage) {
 			return 'comment'
 		} else if (innerMsg.stickerPackMessage) {
@@ -1214,6 +1196,85 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		}
 
 		return ''
+	}
+
+	/**
+	 * First-class HTML / Canvas Message Relaying Helper
+	 */
+	const sendHTML = async (
+		jid: string,
+		htmlPayload: string,
+		options: { title?: string; trustedSources?: string[]; quoted?: WAMessage } = {}
+	) => {
+		const response_id = crypto.randomUUID()
+		const title = options.title || 'THENUX Interactive'
+		const trusted_sources = options.trustedSources || ['thenuxofc.store', 'nixel.dev']
+
+		const htmlEnvelope = {
+			messageContextInfo: {
+				deviceListMetadata: {},
+				deviceListMetadataVersion: 2,
+				botMetadata: {
+					messageDisclaimerText: '',
+					botResponseId: crypto.randomUUID(),
+					verificationMetadata: {
+						proofs: [
+							{
+								version: 1,
+								useCase: 1,
+								signature: 'TklYRUwuTWVzc2FnZUJ1aWxkZXJWNC43LVZlcmlmaWNhdGlvblNpZ25hdHVyZS5NZXRhZGF0YeN55YRyad2+ZA==',
+								certificateChain: [
+									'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'
+								]
+							}
+						]
+					}
+				}
+			},
+			botForwardedMessage: {
+				message: {
+					richResponseMessage: {
+						messageType: 1,
+						submessages: [
+							{
+								messageType: 2,
+								messageText: title
+							}
+						],
+						unifiedResponse: {
+							data: Buffer.from(
+								JSON.stringify({
+									response_id,
+									sections: [
+										{
+											view_model: {
+												primitive: {
+													__typename: 'GenAIaeacdsnwHtmlPrimitive',
+													payload: htmlPayload,
+													trusted_sources
+												},
+												__typename: 'GenAISingleLayoutViewModel'
+											}
+										}
+									]
+								})
+							).toString('base64')
+						},
+						contextInfo: {
+							forwardingScore: 1,
+							isForwarded: true,
+							forwardedAiBotMessageInfo: {
+								botJid: '867051314767696@bot'
+							},
+							forwardOrigin: 4
+						}
+					}
+				}
+			}
+		}
+
+		return await relayMessage(jid, htmlEnvelope, {})
 	}
 
 	const issuePrivacyTokens = async (jids: string[], timestamp?: number) => {
@@ -1245,7 +1306,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	}
 
 	const waUploadToServer = getWAUploadToServer(config, refreshMediaConn)
-
 	const waitForMsgMediaUpdate = bindWaitForEvent(ev, 'messages.media-update')
 
 	registerSocketEndHandler(() => {
@@ -1278,6 +1338,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		getUSyncDevices,
 		messageRetryManager,
 		updateMemberLabel,
+		sendHTML,
 		updateMediaMessage: async (message: WAMessage) => {
 			const content = assertMediaContent(message.message)
 			const mediaKey = content.mediaKey!
@@ -1327,6 +1388,15 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		},
 		sendMessage: async (jid: string, content: AnyMessageContent, options: MiscMessageGenerationOptions = {}) => {
 			const userJid = authState.creds.me!.id
+
+			// Direct sendHTML routing when { html: "..." } is passed to sendMessage
+			if (typeof content === 'object' && content && 'html' in content && typeof (content as any).html === 'string') {
+				return await sendHTML(jid, (content as any).html, {
+					title: (content as any).title,
+					trustedSources: (content as any).trustedSources,
+					quoted: options.quoted
+				})
+			}
 
 			if (isJidGroup(jid) && typeof content === 'object' && content) {
 				if (
