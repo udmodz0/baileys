@@ -1,6 +1,7 @@
 {
     "name": "amiudmodz",
-    "version": "6.1.4",
+    "version": "6.2.4",
+    "type": "module",
     "description": "WhatsApp Baileys mod Powered by UDMODZ",
     "keywords": [
         "whatsapp",
