@@ -318,19 +318,17 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol()
 
 		for (const jid of toFetch) {
-			query.withUser(new USyncUser().withId(jid)) // todo: investigate - the idea here is that <user> should have an inline lid field with the lid being the pn equivalent
+			query.withUser(new USyncUser().withId(jid))
 		}
 
 		const result = await sock.executeUSyncQuery(query)
 
 		if (result) {
-			// TODO: LID MAP this stuff (lid protocol will now return lid with devices)
 			const lidResults = result.list.filter(a => !!a.lid)
 			if (lidResults.length > 0) {
 				logger.trace('Storing LID maps from device call')
 				await signalRepository.lidMapping.storeLIDPNMappings(lidResults.map(a => ({ lid: a.lid as string, pn: a.id })))
 
-				// Force-refresh sessions for newly mapped LIDs to align identity addressing
 				try {
 					const lids = lidResults.map(a => a.lid as string)
 					if (lids.length) {
@@ -354,11 +352,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				deviceMap[item.user]?.push(item)
 			}
 
-			// Process each user's devices as a group for bulk LID migration
 			for (const [user, userDevices] of Object.entries(deviceMap)) {
 				const isLidUser = requestedLidUsers.has(user)
 
-				// Process all devices for this user
 				for (const item of userDevices) {
 					const finalJid = isLidUser
 						? jidEncode(user, item.server, item.device)
@@ -383,7 +379,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 			await devicesMutex.mutex(async () => {
 				if (userDevicesCache.mset) {
-					// if the cache supports mset, we can set all devices in one go
 					await userDevicesCache.mset(Object.entries(deviceMap).map(([key, value]) => ({ key, value })))
 				} else {
 					for (const key in deviceMap) {
@@ -464,7 +459,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		}
 
 		if (jidsRequiringFetch.length) {
-			// LID if mapped, otherwise original
 			const wireJids = [
 				...jidsRequiringFetch.filter(jid => !!isLidUser(jid) || !!isHostedLidUser(jid)),
 				...(
@@ -504,7 +498,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	const sendPeerDataOperationMessage = async (
 		pdoMessage: proto.Message.IPeerDataOperationRequestMessage
 	): Promise<string> => {
-		//TODO: for later, abstract the logic to send a Peer Message instead of just PDO - useful for App State Key Resync with phone
 		if (!authState.creds.me?.id) {
 			throw new Boom('Not authenticated')
 		}
@@ -521,7 +514,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		const msgId = await relayMessage(meJid, protocolMessage, {
 			additionalAttributes: {
 				category: 'peer',
-
 				push_priority: 'high_force'
 			},
 			additionalNodes: [
@@ -683,6 +675,28 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				extraAttrs['mediatype'] = mediaType
 			}
 
+			// AUTO-INJECT BOT NODES FOR HTML & BOT-FORWARDED PAYLOADS
+			const isBotForwarded = !!message.botForwardedMessage || !!message.richResponseMessage
+			if (isBotForwarded) {
+				if (!additionalNodes) {
+					additionalNodes = []
+				}
+				const hasBotNode = additionalNodes.some(node => node.tag === 'bot')
+				if (!hasBotNode) {
+					additionalNodes.push({
+						tag: 'bot',
+						attrs: {
+							biz_bot: '1',
+							bot_forward: '1'
+						}
+					})
+				}
+				if (!additionalAttributes) {
+					additionalAttributes = {}
+				}
+				additionalAttributes['biz_bot'] = '1'
+			}
+
 			if (isNewsletter) {
 				const patched = patchMessageBeforeSending ? await patchMessageBeforeSending(message, []) : message
 				const bytes = encodeNewsletterMessage(patched as proto.IMessage)
@@ -710,26 +724,24 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			}
 
 			if (normalizeMessageContent(message)?.pinInChatMessage || normalizeMessageContent(message)?.reactionMessage) {
-				extraAttrs['decrypt-fail'] = 'hide' // todo: expand for reactions and other types
+				extraAttrs['decrypt-fail'] = 'hide'
 			}
 
 			if (isGroupOrStatus && !isRetryResend) {
 				const [groupData, senderKeyMap] = await Promise.all([
 					(async () => {
-						let groupData = useCachedGroupMetadata && cachedGroupMetadata ? await cachedGroupMetadata(jid) : undefined // todo: should we rely on the cache specially if the cache is outdated and the metadata has new fields?
+						let groupData = useCachedGroupMetadata && cachedGroupMetadata ? await cachedGroupMetadata(jid) : undefined
 						if (groupData && Array.isArray(groupData?.participants)) {
 							logger.trace({ jid, participants: groupData.participants.length }, 'using cached group metadata')
 						} else if (!isStatus) {
-							groupData = await groupMetadata(jid) // TODO: start storing group participant list + addr mode in Signal & stop relying on this
+							groupData = await groupMetadata(jid)
 						}
 
 						return groupData
 					})(),
 					(async () => {
 						if (!participant && !isStatus) {
-							// what if sender memory is less accurate than the cached metadata
-							// on participant change in group, we should do sender memory manipulation
-							const result = await authState.keys.get('sender-key-memory', [jid]) // TODO: check out what if the sender key memory doesn't include the LID stuff now?
+							const result = await authState.keys.get('sender-key-memory', [jid])
 							return result[jid] || {}
 						}
 
@@ -786,8 +798,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 						!isHostedPnUser(deviceJid) &&
 						device.device !== 99
 					) {
-						//todo: revamp all this logic
-						// the goal is to follow with what I said above for each group, and instead of a true false map of ids, we can set an array full of those the app has already sent pkmsgs
 						senderKeyRecipients.push(deviceJid)
 						senderKeyMap[deviceJid] = true
 					}
@@ -820,8 +830,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 				await authState.keys.set({ 'sender-key-memory': { [jid]: senderKeyMap } })
 			} else {
-				// ADDRESSING CONSISTENCY: Match own identity to conversation context
-				// TODO: investigate if this is true
 				let ownId = meId
 				if (isLid && meLid) {
 					ownId = meLid
@@ -843,7 +851,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					devices.push({
 						user,
 						device: 0,
-						jid: jidEncode(user, targetUserServer, 0) // rajeh, todo: this entire logic is convoluted and weird.
+						jid: jidEncode(user, targetUserServer, 0)
 					})
 
 					if (user !== ownUser) {
@@ -858,16 +866,13 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					}
 
 					if (additionalAttributes?.['category'] !== 'peer') {
-						// Clear placeholders and enumerate actual devices
 						devices.length = 0
 
-						// Use conversation-appropriate sender identity
 						const senderIdentity =
 							isLid && meLid
 								? jidEncode(jidDecode(meLid)?.user!, 'lid', undefined)
 								: jidEncode(jidDecode(meId)?.user!, 's.whatsapp.net', undefined)
 
-						// Enumerate devices for sender and target with consistent addressing
 						const sessionDevices = await getUSyncDevices([senderIdentity, jid], true, false)
 						devices.push(...sessionDevices)
 
@@ -894,7 +899,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 						continue
 					}
 
-					// Check if this is our device (could match either PN or LID user)
 					const isMe = user === mePnUser || user === meLidUser
 
 					if (isMe) {
@@ -912,7 +916,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					{ nodes: meNodes, shouldIncludeDeviceIdentity: s1 },
 					{ nodes: otherNodes, shouldIncludeDeviceIdentity: s2 }
 				] = await Promise.all([
-					// For own devices: use DSM if available (1:1 chats only)
 					createParticipantNodes(meRecipients, meMsg || message, extraAttrs),
 					createParticipantNodes(otherRecipients, message, extraAttrs, meMsg)
 				])
@@ -987,13 +990,12 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				if (additionalAttributes?.['category'] === 'peer') {
 					const peerNode = participants[0]?.content?.[0] as BinaryNode
 					if (peerNode) {
-						binaryNodeContent.push(peerNode) // push only enc
+						binaryNodeContent.push(peerNode)
 					}
 				} else {
 					binaryNodeContent.push({
 						tag: 'participants',
 						attrs: {},
-
 						content: participants
 					})
 				}
@@ -1010,9 +1012,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				content: binaryNodeContent
 			}
 
-			// if the participant to send to is explicitly specified (generally retry recp)
-			// ensure the message is only sent to that person
-			// if a retry receipt is sent to everyone -- it'll fail decryption for everyone else who received the msg
 			if (participant) {
 				if (isJidGroup(destinationJid)) {
 					stanza.attrs.to = destinationJid
@@ -1061,21 +1060,17 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				}
 			}
 
-			// WA Web never attaches tctoken to peer (AppStateSync) messages — server rejects with 479
 			const isPeerMessage = additionalAttributes?.['category'] === 'peer'
 			const is1on1Send = !isGroup && !isRetryResend && !isStatus && !isNewsletter && !isPeerMessage
 
-			// Resolve destination to LID for tctoken storage — matches Signal session key pattern
 			const tcTokenJid = is1on1Send ? await resolveTcTokenJid(destinationJid, getLIDForPN) : destinationJid
 			const contactTcTokenData = is1on1Send ? await authState.keys.get('tctoken', [tcTokenJid]) : {}
 			const existingTokenEntry = contactTcTokenData[tcTokenJid]
 			let tcTokenBuffer = existingTokenEntry?.token
 
-			// Treat expired tokens the same as missing — clear from cache
 			if (tcTokenBuffer?.length && isTcTokenExpired(existingTokenEntry?.timestamp)) {
 				logger.debug({ jid: destinationJid, timestamp: existingTokenEntry?.timestamp }, 'tctoken expired, clearing')
 				tcTokenBuffer = undefined
-				// Preserve senderTimestamp so the fire-and-forget issuance dedupe survives cleanup.
 				const cleared =
 					existingTokenEntry?.senderTimestamp !== undefined
 						? { token: Buffer.alloc(0), senderTimestamp: existingTokenEntry.senderTimestamp }
@@ -1110,8 +1105,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 			await sendNode(stanza)
 
-			// Fire-and-forget: issue our token to the contact AFTER message send.
-			// WA Web skips protocol messages and PSA/bot contacts (TcTokenChatAction: isRegularUser)
 			const isProtocolMsg = !!normalizeMessageContent(message)?.protocolMessage
 			const isBotOrPSA = destinationJid === PSA_WID || isJidBot(destinationJid) || isJidMetaAI(destinationJid)
 			if (
@@ -1156,7 +1149,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					})
 			}
 
-			// Add message to retry cache if enabled
 			if (messageRetryManager && !participant) {
 				messageRetryManager.addRecentMessage(destinationJid, msgId, message)
 			}
@@ -1168,6 +1160,10 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	const getMessageType = (message: proto.IMessage) => {
 		const normalizedMessage = normalizeMessageContent(message)
 		if (!normalizedMessage) return 'text'
+
+		if (normalizedMessage.botForwardedMessage || normalizedMessage.richResponseMessage) {
+			return 'interactive'
+		}
 
 		if (normalizedMessage.reactionMessage || normalizedMessage.encReactionMessage) {
 			return 'reaction'
@@ -1194,49 +1190,51 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 	}
 
 	const getMediaType = (message: proto.IMessage) => {
-		if (message.imageMessage) {
+		const innerMsg = message?.botForwardedMessage?.message || message
+
+		if (innerMsg.imageMessage) {
 			return 'image'
-		} else if (message.videoMessage) {
-			return message.videoMessage.gifPlayback ? 'gif' : 'video'
-		} else if (message.ptvMessage) {
+		} else if (innerMsg.videoMessage) {
+			return innerMsg.videoMessage.gifPlayback ? 'gif' : 'video'
+		} else if (innerMsg.ptvMessage) {
 			return 'ptv'
-		} else if (message.audioMessage) {
-			return message.audioMessage.ptt ? 'ptt' : 'audio'
-		} else if (message.contactMessage) {
+		} else if (innerMsg.audioMessage) {
+			return innerMsg.audioMessage.ptt ? 'ptt' : 'audio'
+		} else if (innerMsg.contactMessage) {
 			return 'vcard'
-		} else if (message.documentMessage) {
+		} else if (innerMsg.documentMessage) {
 			return 'document'
-		} else if (message.contactsArrayMessage) {
+		} else if (innerMsg.contactsArrayMessage) {
 			return 'contact_array'
-		} else if (message.liveLocationMessage) {
+		} else if (innerMsg.liveLocationMessage) {
 			return 'livelocation'
-		} else if (message.stickerMessage) {
+		} else if (innerMsg.stickerMessage) {
 			return 'sticker'
-		} else if (message.listMessage) {
+		} else if (innerMsg.listMessage) {
 			return 'list'
-		} else if (message.listResponseMessage) {
+		} else if (innerMsg.listResponseMessage) {
 			return 'list_response'
-		} else if (message.buttonsResponseMessage) {
+		} else if (innerMsg.buttonsResponseMessage) {
 			return 'buttons_response'
-		} else if (message.orderMessage) {
+		} else if (innerMsg.orderMessage) {
 			return 'order'
-		} else if (message.productMessage) {
+		} else if (innerMsg.productMessage) {
 			return 'product'
-		} else if (message.interactiveMessage) {
+		} else if (innerMsg.interactiveMessage) {
 			return 'interactive'
-		} else if (message.interactiveResponseMessage) {
+		} else if (innerMsg.interactiveResponseMessage) {
 			return 'native_flow_response'
-		} else if (message.richResponseMessage) {
+		} else if (innerMsg.richResponseMessage || message.botForwardedMessage) {
 			return 'rich_response'
-		} else if (message.commentMessage) {
+		} else if (innerMsg.commentMessage) {
 			return 'comment'
-		} else if (message.stickerPackMessage) {
+		} else if (innerMsg.stickerPackMessage) {
 			return 'sticker_pack'
-		} else if (message.bcallMessage) {
+		} else if (innerMsg.bcallMessage) {
 			return 'bcall'
-		} else if (message.lottieStickerMessage) {
+		} else if (innerMsg.lottieStickerMessage) {
 			return 'lottie_sticker'
-		} else if (message.groupInviteMessage) {
+		} else if (innerMsg.groupInviteMessage) {
 			return 'url'
 		}
 
@@ -1297,7 +1295,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		sendReceipts,
 		readMessages,
 		refreshMediaConn,
-		// Function (not getter) so the spread in chats.ts preserves the live closure binding.
 		getMediaHost: () => mediaHost,
 		waUploadToServer,
 		fetchPrivacySettings,
@@ -1399,7 +1396,6 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 							logger,
 							uploadImage: generateHighQualityLinkPreview ? waUploadToServer : undefined
 						}),
-					//TODO: CACHE
 					getProfilePicUrl: sock.profilePictureUrl,
 					getCallLink: sock.createCallLink,
 					upload: waUploadToServer,
@@ -1419,9 +1415,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				const isNeedBizAttrs = 'secureMetaServiceLabel' in content && !!(content as any).secureMetaServiceLabel
 				const additionalAttributes = (options as any).additionalAttributes || {}
 				const additionalNodes = (options as any).additionalNodes || []
-				// required for delete
+
 				if (isDeleteMsg) {
-					// if the chat is a group, and I am not the author, then delete the message as an admin
 					if (isJidGroup(content.delete?.remoteJid as string) && !content.delete?.fromMe) {
 						additionalAttributes.edit = '8'
 					} else {
