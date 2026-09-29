@@ -1,5 +1,5 @@
 import type { USyncQueryProtocol } from '../Types/USync'
-import { type BinaryNode, getBinaryNodeChild } from '../WABinary'
+import { type BinaryNode, getBinaryNodeChild } from '../WABinary/index.js'
 import { USyncBotProfileProtocol } from './Protocols/UsyncBotProfileProtocol'
 import { USyncLIDProtocol } from './Protocols/UsyncLIDProtocol'
 import {
@@ -8,7 +8,7 @@ import {
 	USyncDisappearingModeProtocol,
 	USyncStatusProtocol,
 	USyncUsernameProtocol
-} from './Protocols'
+} from './Protocols/index.js'
 import { USyncUser } from './USyncUser'
 
 export type USyncQueryResultList = { [protocol: string]: unknown; id: string }

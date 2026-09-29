@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'async_hooks'
 import { Mutex } from 'async-mutex'
 import { randomBytes } from 'crypto'
 import PQueue from 'p-queue'
-import { DEFAULT_CACHE_TTLS } from '../Defaults'
+import { DEFAULT_CACHE_TTLS } from '../Defaults/index.js'
 import type {
 	AuthenticationCreds,
 	CacheStore,
@@ -13,7 +13,7 @@ import type {
 	SignalKeyStore,
 	SignalKeyStoreWithTransaction,
 	TransactionCapabilityOptions
-} from '../Types'
+} from '../Types/index.js'
 import { Curve, signedKeyPair } from './crypto'
 import { delay, generateRegistrationId } from './generics'
 import type { ILogger } from './logger'

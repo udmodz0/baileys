@@ -1,5 +1,5 @@
 import type { USyncQueryProtocol } from '../../Types/USync'
-import type { BinaryNode } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
 import type { USyncUser } from '../USyncUser'
 
 export class USyncLIDProtocol implements USyncQueryProtocol {

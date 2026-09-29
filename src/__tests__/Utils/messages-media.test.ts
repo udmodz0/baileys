@@ -4,7 +4,7 @@ import { Agent } from 'https'
 import * as os from 'os'
 import * as path from 'path'
 import { Readable } from 'stream'
-import type { MediaConnInfo, SocketConfig } from '../../Types'
+import type { MediaConnInfo, SocketConfig } from '../../Types/index.js'
 import type { ILogger } from '../../Utils/logger'
 import { encryptedStream, getWAUploadToServer, type UploadParams, uploadWithNodeHttp } from '../../Utils/messages-media'
 

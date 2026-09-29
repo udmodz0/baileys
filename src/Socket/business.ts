@@ -1,6 +1,6 @@
-import type { GetCatalogOptions, ProductCreate, ProductUpdate, SocketConfig, WAMediaUpload } from '../Types'
+import type { GetCatalogOptions, ProductCreate, ProductUpdate, SocketConfig, WAMediaUpload } from '../Types/index.js'
 import type { UpdateBussinesProfileProps } from '../Types/Bussines'
-import { getRawMediaUploadData } from '../Utils'
+import { getRawMediaUploadData } from '../Utils/index.js'
 import {
 	parseCatalogNode,
 	parseCollectionsNode,
@@ -9,7 +9,7 @@ import {
 	toProductNode,
 	uploadingNecessaryImagesOfProduct
 } from '../Utils/business'
-import { type BinaryNode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary'
+import { type BinaryNode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js'
 import { getBinaryNodeChild } from '../WABinary/generic-utils'
 import { makeMessagesRecvSocket } from './messages-recv'
 

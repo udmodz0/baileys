@@ -1,6 +1,6 @@
 import { Boom } from '@hapi/boom'
 import { decodeMessageNode } from '../../Utils/decode-wa-message'
-import type { BinaryNode } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
 
 const ME_ID = '5511999999999@s.whatsapp.net'
 const ME_LID = '111111111111111@lid'

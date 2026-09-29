@@ -1,11 +1,11 @@
 import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { DEFAULT_CACHE_TTLS } from '../Defaults'
+import { DEFAULT_CACHE_TTLS } from '../Defaults/index.js'
 import { proto } from '../../WAProto/index.js'
 import { initAuthCreds } from './auth-utils'
 import { BufferJSON } from './generics'
 import { LRUCache } from 'lru-cache'
 import { Mutex } from 'async-mutex'
-import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../Types'
+import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../Types/index.js'
 
 const FLUSH_TIMEOUT_MS = 3000
 

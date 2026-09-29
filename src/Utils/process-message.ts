@@ -16,8 +16,8 @@ import type {
 	SocketConfig,
 	WAMessage,
 	WAMessageKey
-} from '../Types'
-import { WAMessageStubType } from '../Types'
+} from '../Types/index.js'
+import { WAMessageStubType } from '../Types/index.js'
 import { getContentType, normalizeMessageContent } from '../Utils/messages'
 import {
 	areJidsSameUser,
@@ -29,7 +29,7 @@ import {
 	jidDecode,
 	jidEncode,
 	jidNormalizedUser
-} from '../WABinary'
+} from '../WABinary/index.js'
 import { aesDecryptGCM, hmacSign } from './crypto'
 import { getKeyAuthor, toNumber } from './generics'
 import { downloadAndProcessHistorySyncNotification } from './history'

@@ -1,6 +1,6 @@
 import { Boom } from '@hapi/boom'
 import { extractGroupMetadata } from '../../Socket/groups'
-import type { BinaryNode } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
 
 const minimalGroupNode = (overrides: Partial<BinaryNode['attrs']> = {}): BinaryNode => ({
 	tag: 'group',

@@ -1,9 +1,9 @@
-import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types'
-import type { NewsletterMetadata, NewsletterUpdate } from '../Types'
-import { QueryIds, XWAPaths } from '../Types'
+import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types/index.js'
+import type { NewsletterMetadata, NewsletterUpdate } from '../Types/index.js'
+import { QueryIds, XWAPaths } from '../Types/index.js'
 import { proto } from '../../WAProto/index.js'
 import { generateProfilePicture } from '../Utils/messages-media'
-import { getBinaryNodeChild, getBinaryNodeChildren, S_WHATSAPP_NET } from '../WABinary'
+import { getBinaryNodeChild, getBinaryNodeChildren, S_WHATSAPP_NET } from '../WABinary/index.js'
 import { makeGroupsSocket } from './groups'
 import { executeWMexQuery as genericExecuteWMexQuery } from './mex'
 

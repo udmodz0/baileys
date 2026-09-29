@@ -1,5 +1,5 @@
 import { buildAckStanza } from '../../Utils/stanza-ack'
-import { type BinaryNode } from '../../WABinary'
+import { type BinaryNode } from '../../WABinary/index.js'
 
 describe('buildAckStanza', () => {
 	describe('basic stanza construction', () => {

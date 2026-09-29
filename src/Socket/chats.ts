@@ -1,7 +1,7 @@
 import NodeCache from '@cacheable/node-cache'
 import { Boom } from '@hapi/boom'
 import { proto } from '../../WAProto/index.js'
-import { DEFAULT_CACHE_TTLS, HISTORY_SYNC_PAUSED_TIMEOUT_MS, PROCESSABLE_HISTORY_TYPES } from '../Defaults'
+import { DEFAULT_CACHE_TTLS, HISTORY_SYNC_PAUSED_TIMEOUT_MS, PROCESSABLE_HISTORY_TYPES } from '../Defaults/index.js'
 import type {
 	BotListInfo,
 	CacheStore,
@@ -24,8 +24,8 @@ import type {
 	WAPrivacyOnlineValue,
 	WAPrivacyValue,
 	WAReadReceiptsValue
-} from '../Types'
-import { ALL_WA_PATCH_NAMES } from '../Types'
+} from '../Types/index.js'
+import { ALL_WA_PATCH_NAMES } from '../Types/index.js'
 import type { QuickReplyAction } from '../Types/Bussines.js'
 import type { LabelActionBody } from '../Types/Label'
 import { SyncState } from '../Types/State'
@@ -44,7 +44,7 @@ import {
 	MAX_SYNC_ATTEMPTS,
 	newLTHashState,
 	processSyncAction
-} from '../Utils'
+} from '../Utils/index.js'
 import { makeMutex } from '../Utils/make-mutex'
 import processMessage from '../Utils/process-message'
 import { buildTcTokenFromJid } from '../Utils/tc-token-utils'
@@ -60,8 +60,8 @@ import {
 	jidNormalizedUser,
 	reduceBinaryNodeToDictionary,
 	S_WHATSAPP_NET
-} from '../WABinary'
-import { USyncQuery, USyncUser } from '../WAUSync'
+} from '../WABinary/index.js'
+import { USyncQuery, USyncUser } from '../WAUSync/index.js'
 import { makeSocket } from './socket.js'
 
 export const makeChatsSocket = (config: SocketConfig) => {

@@ -13,8 +13,8 @@ import type {
 	ProductUpdate,
 	WAMediaUpload,
 	WAMediaUploadFunction
-} from '../Types'
-import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, getBinaryNodeChildString } from '../WABinary'
+} from '../Types/index.js'
+import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, getBinaryNodeChildString } from '../WABinary/index.js'
 import { generateMessageIDV2 } from './generics'
 import { getStream, getUrlFromDirectPath } from './messages-media'
 

@@ -10,8 +10,8 @@ import type {
 	Contact,
 	WAMessage,
 	WAMessageKey
-} from '../Types'
-import { WAMessageStatus } from '../Types'
+} from '../Types/index.js'
+import { WAMessageStatus } from '../Types/index.js'
 import { trimUndefined } from './generics'
 import type { ILogger } from './logger'
 import { updateMessageWithReaction, updateMessageWithReceipt } from './messages'

@@ -1,4 +1,4 @@
-import type { WABrowserDescription } from '../Types'
+import type { WABrowserDescription } from '../Types/index.js'
 
 export enum CompanionWebClientType {
 	UNKNOWN = 0,

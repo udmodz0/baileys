@@ -1,5 +1,5 @@
-import type { SignalKeyStoreWithTransaction } from '../Types'
-import type { BinaryNode } from '../WABinary'
+import type { SignalKeyStoreWithTransaction } from '../Types/index.js'
+import type { BinaryNode } from '../WABinary/index.js'
 import {
 	getBinaryNodeChild,
 	getBinaryNodeChildren,
@@ -9,7 +9,7 @@ import {
 	isLidUser,
 	isPnUser,
 	jidNormalizedUser
-} from '../WABinary'
+} from '../WABinary/index.js'
 
 // Same phone-number pattern as WABinary's isJidBot, applied against the user
 // part so the check is invariant to @c.us ↔ @s.whatsapp.net normalization.

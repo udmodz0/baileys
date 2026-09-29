@@ -1,4 +1,4 @@
-import type { BaileysEventMap } from '../../Types'
+import type { BaileysEventMap } from '../../Types/index.js'
 import { makeEventBuffer } from '../../Utils/event-buffer'
 import type { ILogger } from '../../Utils/logger'
 

@@ -1,14 +1,14 @@
 import { randomBytes } from 'crypto'
 
 import { proto } from '../../WAProto/index.js'
-import type { AuthenticationCreds } from '../Types'
+import type { AuthenticationCreds } from '../Types/index.js'
 import {
 	type BinaryNode,
 	getBinaryNodeChild,
 	getBinaryNodeChildBuffer,
 	getBinaryNodeChildString,
 	S_WHATSAPP_NET
-} from '../WABinary'
+} from '../WABinary/index.js'
 import { hkdf, hmacSign } from './crypto'
 import type { ILogger } from './logger'
 import {

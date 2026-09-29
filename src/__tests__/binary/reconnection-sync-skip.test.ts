@@ -1,7 +1,7 @@
 import { jest } from '@jest/globals'
-import { proto, type WAMessage } from '../..'
-import { DEFAULT_CONNECTION_CONFIG } from '../../Defaults'
-import makeWASocket from '../../Socket'
+import { proto, type WAMessage } from '../../index.js'
+import { DEFAULT_CONNECTION_CONFIG } from '../../Defaults/index.js'
+import makeWASocket from '../../Socket/index.js'
 import { makeSession, mockWebSocket } from '../TestUtils/session'
 
 mockWebSocket()

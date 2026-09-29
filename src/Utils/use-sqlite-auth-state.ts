@@ -1,7 +1,7 @@
 import { proto } from '../../WAProto/index.js'
 import { initAuthCreds } from './auth-utils'
 import { BufferJSON } from './generics'
-import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../Types'
+import type { AuthenticationCreds, AuthenticationState, SignalDataTypeMap } from '../Types/index.js'
 
 async function loadBetterSqlite3() {
 	try {

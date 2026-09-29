@@ -1,4 +1,4 @@
-import type { WAMessage } from '../../Types'
+import type { WAMessage } from '../../Types/index.js'
 import { cleanMessage, getChatId } from '../../Utils/process-message'
 
 const createBaseMessage = (key: Partial<WAMessage['key']>, message?: Partial<WAMessage['message']>): WAMessage => {

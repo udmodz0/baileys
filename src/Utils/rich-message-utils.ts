@@ -1,5 +1,5 @@
 import { getRandomValues, randomUUID } from 'crypto'
-import { DONATE_URL } from '../Defaults'
+import { DONATE_URL } from '../Defaults/index.js'
 import { LANGUAGE_KEYWORDS } from '../WABinary/constants'
 import { CodeHighlightType, RichSubMessageType } from '../Types/RichType'
 import { proto } from '../../WAProto/index.js'

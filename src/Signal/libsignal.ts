@@ -3,9 +3,9 @@ import * as libsignal from 'libsignal'
 // @ts-ignore
 import { PreKeyWhisperMessage } from 'libsignal/src/protobufs'
 import { LRUCache } from 'lru-cache'
-import type { LIDMapping, SignalAuthState, SignalKeyStoreWithTransaction } from '../Types'
+import type { LIDMapping, SignalAuthState, SignalKeyStoreWithTransaction } from '../Types/index.js'
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
-import { generateSignalPubKey } from '../Utils'
+import { generateSignalPubKey } from '../Utils/index.js'
 import type { ILogger } from '../Utils/logger'
 import {
 	isHostedLidUser,
@@ -15,11 +15,11 @@ import {
 	jidDecode,
 	transferDevice,
 	WAJIDDomains
-} from '../WABinary'
+} from '../WABinary/index.js'
 import type { SenderKeyStore } from './Group/group_cipher'
 import { SenderKeyName } from './Group/sender-key-name'
 import { SenderKeyRecord } from './Group/sender-key-record'
-import { GroupCipher, GroupSessionBuilder, SenderKeyDistributionMessage } from './Group'
+import { GroupCipher, GroupSessionBuilder, SenderKeyDistributionMessage } from './Group/index.js'
 import { LIDMappingStore } from './lid-mapping'
 
 /** Extract identity key from PreKeyWhisperMessage for identity change detection */

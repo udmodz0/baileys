@@ -1,5 +1,5 @@
 import { Boom } from '@hapi/boom'
-import type { AuthenticationCreds, Contact } from '../../Types'
+import type { AuthenticationCreds, Contact } from '../../Types/index.js'
 import { assertMeId, initAuthCreds } from '../../Utils/auth-utils'
 
 const credsWithMe = (me?: Partial<Contact>): AuthenticationCreds => ({

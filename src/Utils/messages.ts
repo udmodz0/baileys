@@ -13,7 +13,7 @@ import {
 	WA_DEFAULT_EPHEMERAL,
 	DONATE_URL,
 	LIBRARY_NAME
-} from '../Defaults'
+} from '../Defaults/index.js'
 import type {
 	AnyMediaMessageContent,
 	AnyMessageContent,
@@ -28,7 +28,7 @@ import type {
 	WAMessageContent,
 	WAMessageKey,
 	WATextMessage
-} from '../Types'
+} from '../Types/index.js'
 import {
 	AssociationType,
 	ButtonHeaderType,
@@ -38,8 +38,8 @@ import {
 	ProtocolType,
 	WAMessageStatus,
 	WAProto
-} from '../Types'
-import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser, isPnUser, isLidUser } from '../WABinary'
+} from '../Types/index.js'
+import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser, isPnUser, isLidUser } from '../WABinary/index.js'
 import { sha256 } from './crypto'
 import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics'
 import type { ILogger } from './logger'

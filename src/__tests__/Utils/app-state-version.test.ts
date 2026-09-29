@@ -1,4 +1,4 @@
-import type { LTHashState } from '../../Types'
+import type { LTHashState } from '../../Types/index.js'
 import { ensureLTHashStateVersion } from '../../Utils/chat-utils'
 
 describe('ensureLTHashStateVersion', () => {

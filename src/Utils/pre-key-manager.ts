@@ -1,5 +1,5 @@
 import PQueue from 'p-queue'
-import type { SignalDataSet, SignalDataTypeMap, SignalKeyStore } from '../Types'
+import type { SignalDataSet, SignalDataTypeMap, SignalKeyStore } from '../Types/index.js'
 import type { ILogger } from './logger'
 
 /**

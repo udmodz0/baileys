@@ -2,7 +2,7 @@ import NodeCache from '@cacheable/node-cache'
 import { Boom } from '@hapi/boom'
 import crypto from 'crypto'
 import { proto } from '../../WAProto/index.js'
-import { BIZ_BOT_SUPPORT_PAYLOAD, DEFAULT_CACHE_TTLS, WA_DEFAULT_EPHEMERAL } from '../Defaults'
+import { BIZ_BOT_SUPPORT_PAYLOAD, DEFAULT_CACHE_TTLS, WA_DEFAULT_EPHEMERAL } from '../Defaults/index.js'
 import type {
 	AnyMessageContent,
 	MediaConnInfo,
@@ -12,7 +12,7 @@ import type {
 	SocketConfig,
 	WAMessage,
 	WAMessageKey
-} from '../Types'
+} from '../Types/index.js'
 import {
 	aggregateMessageKeysNotFromMe,
 	assertMediaContent,
@@ -36,7 +36,7 @@ import {
 	shouldIncludeBizBinaryNode,
 	parseAndInjectE2ESessions,
 	unixTimestampSeconds
-} from '../Utils'
+} from '../Utils/index.js'
 import { getUrlInfo } from '../Utils/link-preview'
 import { makeKeyedMutex, makeMutex } from '../Utils/make-mutex'
 import { getMessageReportingToken, shouldIncludeReportingToken } from '../Utils/reporting-utils'
@@ -70,8 +70,8 @@ import {
 	type JidWithDevice,
 	PSA_WID,
 	S_WHATSAPP_NET
-} from '../WABinary'
-import { USyncQuery, USyncUser } from '../WAUSync'
+} from '../WABinary/index.js'
+import { USyncQuery, USyncUser } from '../WAUSync/index.js'
 import { makeNewsletterSocket } from './newsletter'
 
 export const makeMessagesSocket = (config: SocketConfig) => {

@@ -1,8 +1,8 @@
 import { randomBytes } from 'crypto'
-import { proto } from '../../../WAProto'
-import type { WAMessageKey } from '../../Types'
+import { proto } from '../../../WAProto/index.js'
+import type { WAMessageKey } from '../../Types/index.js'
 import { getMessageReportingToken, shouldIncludeReportingToken } from '../../Utils/reporting-utils'
-import type { BinaryNode } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
 
 describe('Reporting Utils', () => {
 	describe('shouldIncludeReportingToken', () => {

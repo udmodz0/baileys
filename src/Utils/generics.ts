@@ -9,9 +9,9 @@ import type {
 	WACallUpdateType,
 	WAMessageKey,
 	WAVersion
-} from '../Types'
-import { DisconnectReason } from '../Types'
-import { type BinaryNode, getAllBinaryNodeChildren, jidDecode } from '../WABinary'
+} from '../Types/index.js'
+import { DisconnectReason } from '../Types/index.js'
+import { type BinaryNode, getAllBinaryNodeChildren, jidDecode } from '../WABinary/index.js'
 import { sha256 } from './crypto'
 
 const baileysVersion = [2, 3000, 1043857760]

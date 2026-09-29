@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals'
 import { makeOfflineNodeProcessor, type MessageType } from '../../Utils/offline-node-processor'
-import { type BinaryNode } from '../../WABinary'
+import { type BinaryNode } from '../../WABinary/index.js'
 
 function makeNode(id: string, tag = 'message'): BinaryNode {
 	return { tag, attrs: { id, from: 'user@s.whatsapp.net', offline: '1' } }

@@ -1,5 +1,5 @@
 import { buildProfilePictureQueryContent } from '../../Socket/chats'
-import type { BinaryNode } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
 
 describe('buildProfilePictureQueryContent', () => {
 	it('builds a profile picture query without tctoken content', () => {

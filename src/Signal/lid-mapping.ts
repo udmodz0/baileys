@@ -1,7 +1,7 @@
 import { LRUCache } from 'lru-cache'
-import type { LIDMapping, OptionsWithForce, SignalKeyStoreWithTransaction } from '../Types'
+import type { LIDMapping, OptionsWithForce, SignalKeyStoreWithTransaction } from '../Types/index.js'
 import type { ILogger } from '../Utils/logger'
-import { isHostedPnUser, isLidUser, isPnUser, jidDecode, jidNormalizedUser, WAJIDDomains } from '../WABinary'
+import { isHostedPnUser, isLidUser, isPnUser, jidDecode, jidNormalizedUser, WAJIDDomains } from '../WABinary/index.js'
 
 export class LIDMappingStore {
 	private readonly mappingCache = new LRUCache<string, string>({

@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals'
-import { type SignalKeyStoreWithTransaction } from '../../Types'
-import { SERVER_ERROR_CODES } from '../../Utils'
+import { type SignalKeyStoreWithTransaction } from '../../Types/index.js'
+import { SERVER_ERROR_CODES } from '../../Utils/index.js'
 import {
 	buildMergedTcTokenIndexWrite,
 	buildTcTokenFromJid,
@@ -11,8 +11,8 @@ import {
 	storeTcTokensFromIqResult,
 	TC_TOKEN_INDEX_KEY
 } from '../../Utils/tc-token-utils'
-import type { BinaryNode } from '../../WABinary'
-import { isJidBot, isJidMetaAI, PSA_WID } from '../../WABinary'
+import type { BinaryNode } from '../../WABinary/index.js'
+import { isJidBot, isJidMetaAI, PSA_WID } from '../../WABinary/index.js'
 
 const BUCKET_DURATION = 604800
 const NUM_BUCKETS = 4

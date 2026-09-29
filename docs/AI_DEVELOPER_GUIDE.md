@@ -54,6 +54,7 @@ await rich.sendEdit();
 | **Image** | `addImage(url: string, { status?, update_text?, width?, height? })` |
 | **Video** | `addVideo(url: string, { status?, estimatedTime?, autoFill? })` |
 | **Code** | `addCode(lang: string, code: string)` |
+| **HTML** | `addHtml(html: string, { trustedSources?, id?, insertAt?, replace? })` |
 | **Table** | `addTable(data: string[][])` |
 | **Pills** | `addSuggest(items: string[])` |
 | **Widget** | `addWidget({ title, actions: [{ label, id }] })` |

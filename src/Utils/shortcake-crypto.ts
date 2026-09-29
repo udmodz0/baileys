@@ -1,6 +1,6 @@
 import { randomBytes } from 'crypto'
 import { proto } from '../../WAProto/index.js'
-import type { KeyPair } from '../Types'
+import type { KeyPair } from '../Types/index.js'
 import { aesEncryptGCM, Curve, hkdf, sha256 } from './crypto'
 import { bytesToCrockford } from './generics'
 

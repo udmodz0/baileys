@@ -1,4 +1,4 @@
-import type { WAMediaUploadFunction, WAUrlInfo } from '../Types'
+import type { WAMediaUploadFunction, WAUrlInfo } from '../Types/index.js'
 import type { ILogger } from './logger'
 import { prepareWAMessageMedia } from './messages'
 import { extractImageThumb, getHttpStream } from './messages-media'

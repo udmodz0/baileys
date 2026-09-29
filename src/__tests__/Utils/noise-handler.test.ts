@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import { NOISE_WA_HEADER } from '../../Defaults'
+import { NOISE_WA_HEADER } from '../../Defaults/index.js'
 import { Curve } from '../../Utils/crypto'
 import { makeNoiseHandler } from '../../Utils/noise-handler'
 import type { BinaryNode } from '../../WABinary/types'

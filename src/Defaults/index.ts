@@ -1,6 +1,6 @@
 import { proto } from '../../WAProto/index.js'
 import { makeLibSignalRepository } from '../Signal/libsignal'
-import type { AuthenticationState, SocketConfig, WAVersion } from '../Types'
+import type { AuthenticationState, SocketConfig, WAVersion } from '../Types/index.js'
 import { Browsers } from '../Utils/browser-utils'
 import logger from '../Utils/logger'
 

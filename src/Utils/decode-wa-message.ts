@@ -1,6 +1,6 @@
 import { Boom } from '@hapi/boom'
 import { proto } from '../../WAProto/index.js'
-import type { WAMessage, WAMessageKey } from '../Types'
+import type { WAMessage, WAMessageKey } from '../Types/index.js'
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
 import {
 	areJidsSameUser,
@@ -15,7 +15,7 @@ import {
 	isLidUser,
 	isPnUser
 	//	transferDevice
-} from '../WABinary'
+} from '../WABinary/index.js'
 import { unpadRandomMax16 } from './generics'
 import type { ILogger } from './logger'
 

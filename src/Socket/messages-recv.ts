@@ -9,7 +9,7 @@ import {
 	MIN_PREKEY_COUNT,
 	PLACEHOLDER_MAX_AGE_SECONDS,
 	STATUS_EXPIRY_SECONDS
-} from '../Defaults'
+} from '../Defaults/index.js'
 import type {
 	LIDMigrationUpdate,
 	GroupParticipant,
@@ -22,8 +22,8 @@ import type {
 	WAMessage,
 	WAMessageKey,
 	WAPatchName
-} from '../Types'
-import { ReachoutTimelockEnforcementType, WAMessageStatus, WAMessageStubType } from '../Types'
+} from '../Types/index.js'
+import { ReachoutTimelockEnforcementType, WAMessageStatus, WAMessageStubType } from '../Types/index.js'
 import {
 	ACCOUNT_RESTRICTED_TEXT,
 	aesDecryptCTR,
@@ -53,7 +53,7 @@ import {
 	unixTimestampSeconds,
 	xmppPreKey,
 	xmppSignedPreKey
-} from '../Utils'
+} from '../Utils/index.js'
 import { makeMutex } from '../Utils/make-mutex'
 import { makeOfflineNodeProcessor, type MessageType } from '../Utils/offline-node-processor'
 import { buildAckStanza } from '../Utils/stanza-ack'
@@ -86,7 +86,7 @@ import {
 	jidNormalizedUser,
 	type JidWithDevice,
 	S_WHATSAPP_NET
-} from '../WABinary'
+} from '../WABinary/index.js'
 import { extractGroupMetadata } from './groups'
 import { makeMessagesSocket } from './messages-send'
 import { makeShortcakeFlow } from '../Utils/shortcake'

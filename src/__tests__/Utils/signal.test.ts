@@ -1,5 +1,5 @@
 import { jest } from '@jest/globals'
-import type { SignalRepositoryWithLIDStore } from '../../Types'
+import type { SignalRepositoryWithLIDStore } from '../../Types/index.js'
 import { parseAndInjectE2ESessions } from '../../Utils/signal'
 import type { BinaryNode } from '../../WABinary/types'
 

@@ -6,8 +6,8 @@ import {
 	type SocketConfig,
 	type WAMessageKey,
 	WAMessageStubType
-} from '../Types'
-import { generateMessageID, generateMessageIDV2, unixTimestampSeconds } from '../Utils'
+} from '../Types/index.js'
+import { generateMessageID, generateMessageIDV2, unixTimestampSeconds } from '../Utils/index.js'
 import logger from '../Utils/logger'
 import {
 	type BinaryNode,
@@ -16,7 +16,7 @@ import {
 	getBinaryNodeChildString,
 	jidEncode,
 	jidNormalizedUser
-} from '../WABinary'
+} from '../WABinary/index.js'
 import { makeBusinessSocket } from './business'
 
 export const makeCommunitiesSocket = (config: SocketConfig) => {
