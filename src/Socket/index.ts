@@ -16,8 +16,8 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 	let voipClient: VoipClient | null = null
 	const getVoipClient = async () => {
 		if (!voipClient) {
-			voipClient = new VoipClient()
-			await voipClient.connectWithSocket(sock)
+			voipClient = new VoipClient({ socket: sock, logger: newConfig.logger as any })
+			await voipClient.connect()
 		}
 		return voipClient
 	}
@@ -29,13 +29,30 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 
 	callFn.voice = async (phoneNumber: string, opts?: any) => {
 		const client = await getVoipClient()
-		return client.call(phoneNumber, { ...opts, type: 'voice', isVideo: false })
+		return client.call(phoneNumber, { ...opts, video: false, isVideo: false })
 	}
 
 	callFn.video = async (phoneNumber: string, opts?: any) => {
 		const client = await getVoipClient()
-		return client.call(phoneNumber, { ...opts, type: 'video', isVideo: true })
+		return client.call(phoneNumber, { ...opts, video: true, isVideo: true })
 	}
+
+	callFn.group = async (groupJid: string, opts?: any) => {
+		const client = await getVoipClient()
+		return client.callGroup(groupJid, opts)
+	}
+
+	callFn.join = async (invite: any, opts?: any) => {
+		const client = await getVoipClient()
+		return client.joinGroupCall(invite, opts)
+	}
+
+	callFn.accept = async (isMicEnabled = true) => {
+		const client = await getVoipClient()
+		return client.acceptCall(isMicEnabled)
+	}
+
+	callFn.client = getVoipClient
 
 	;(sock as any).call = callFn
 
