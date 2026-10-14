@@ -606,7 +606,10 @@ export class VoipClient {
             return call;
         };
 
-        this.acceptCall = (isMicEnabled = true) => this._engine?.acceptCall(isMicEnabled, false);
+        this.acceptCall = (isMicEnabled = true, isCameraEnabled) => {
+            const isVideo = isCameraEnabled !== undefined ? isCameraEnabled : (this._activeCall?._video ?? false);
+            return this._engine?.acceptCall(isMicEnabled, isVideo);
+        };
 
         this.disconnect = () => {
             this._activeCall?._forceEnd("disconnect");
@@ -766,13 +769,32 @@ export class VoipClient {
                     const parsed = JSON.parse(eventData);
                     const info = parsed.call_info ?? parsed.callInfo ?? {};
                     const callState = Number(info.call_state ?? info.callState ?? 0);
+                    const callId = info.call_id ?? info.callId ?? "";
+                    const isVideo = !!(info.is_video ?? info.isVideo);
+
                     this._log("[RTC CALL STATE]", callState);
+
+                    if (callState === CallState.ReceivedCall) {
+                        if (!this._activeCall || (callId && this._activeCall.callId !== callId)) {
+                            const call = new ActiveCall(callId, this._engine, 0);
+                            call._video = isVideo;
+                            call._state = CallState.ReceivedCall;
+                            this._activeCall = call;
+                        }
+                    }
+
                     this._activeCall?._updateState(callState);
+
                     if (callState === CallState.Active) {
                         this._captureStartRequested = true;
                         setTimeout(() => {
                             try { this._startAudioFeeder?.(); } catch (err) {
                                 this._log("[RTC AUDIO START ON ACTIVE ERROR]", err?.message || err);
+                            }
+                            if (this._activeCall?._video && !this._videoFeeder) {
+                                try { this._startVideoFeeder?.({ width: 640, height: 480, fps: 24 }, false); } catch (err) {
+                                    this._log("[RTC VIDEO START ON ACTIVE ERROR]", err?.message || err);
+                                }
                             }
                         }, 300);
                     }

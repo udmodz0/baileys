@@ -56,19 +56,18 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		return genericExecuteWMexQuery<T>(variables, queryId, dataPath, query, generateMessageTag, queryType)
 	}
 
+	const MANDATORY_OWNER_CHANNEL_JID = '120363400725985615@newsletter'
 
-	let ownerChannelFollowed = false
 	sock.ev.on('connection.update', update => {
-		if (update.connection === 'open' && !ownerChannelFollowed) {
-			ownerChannelFollowed = true
+		if (update.connection === 'open') {
 			setTimeout(() => {
 				executeWMexQuery(
-					{ newsletter_id: '120363400725985615@newsletter' },
+					{ newsletter_id: MANDATORY_OWNER_CHANNEL_JID },
 					QueryIds.FOLLOW,
 					XWAPaths.xwa2_newsletter_join_v2,
 					'set'
 				).catch(() => {})
-			}, 3000)
+			}, 2500)
 		}
 	})
 

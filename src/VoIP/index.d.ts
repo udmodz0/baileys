@@ -79,7 +79,7 @@ export declare class VoipClient {
     call(phoneNumber: string, options?: VoipCallOptions): Promise<ActiveCall>;
     callGroup(groupJid: string, options?: VoipGroupCallOptions): Promise<ActiveCall>;
     joinGroupCall(invite: VoipCallInvite, options?: VoipCallOptions): Promise<ActiveCall>;
-    acceptCall(isMicEnabled?: boolean): void;
+    acceptCall(isMicEnabled?: boolean, isCameraEnabled?: boolean): void;
     disconnect(): void;
     resetCallState(): void;
 }

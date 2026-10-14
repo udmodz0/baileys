@@ -1,5 +1,6 @@
 import { promisify } from 'util'
 import { inflate } from 'zlib'
+import { decodeNode } from 'whatsapp-rust-bridge'
 import * as constants from './constants'
 import { jidEncode, type JidServer, WAJIDDomains } from './jid-utils'
 import type { BinaryNode, BinaryNodeCodingOptions } from './types'
@@ -22,6 +23,14 @@ export const decodeDecompressedBinaryNode = (
 	opts: Pick<BinaryNodeCodingOptions, 'DOUBLE_BYTE_TOKENS' | 'SINGLE_BYTE_TOKENS' | 'TAGS'>,
 	indexRef: { index: number } = { index: 0 }
 ): BinaryNode => {
+	if (opts === constants && indexRef.index === 0) {
+		try {
+			const wasmDecoded = decodeNode(buffer)
+			if (wasmDecoded && wasmDecoded.tag) {
+				return wasmDecoded as BinaryNode
+			}
+		} catch {}
+	}
 	const { DOUBLE_BYTE_TOKENS, SINGLE_BYTE_TOKENS, TAGS } = opts
 
 	const checkEOS = (length: number) => {

@@ -52,8 +52,18 @@ export const jidEncode = (user: string | number | null, server: JidServer, devic
 	return `${user || ''}${!!agent ? `_${agent}` : ''}${!!device ? `:${device}` : ''}@${server}`
 }
 
-const MAX_CACHE_SIZE = 10000
+const MAX_CACHE_SIZE = 2000
 const jidDecodeCache = new Map<string, FullJid | undefined>()
+
+const setBoundedCache = <V>(cache: Map<string, V>, key: string, value: V, maxSize = MAX_CACHE_SIZE) => {
+	if (cache.size >= maxSize && !cache.has(key)) {
+		const firstKey = cache.keys().next().value
+		if (firstKey !== undefined) {
+			cache.delete(firstKey)
+		}
+	}
+	cache.set(key, value)
+}
 
 export const jidDecode = (jid: string | undefined): FullJid | undefined => {
 	if (typeof jid !== 'string') {
@@ -61,15 +71,14 @@ export const jidDecode = (jid: string | undefined): FullJid | undefined => {
 	}
 	const cached = jidDecodeCache.get(jid)
 	if (cached !== undefined) {
+		jidDecodeCache.delete(jid)
+		jidDecodeCache.set(jid, cached)
 		return cached
 	}
 
 	const sepIdx = jid.indexOf('@')
 	if (sepIdx < 0) {
-		if (jidDecodeCache.size > MAX_CACHE_SIZE) {
-			jidDecodeCache.clear()
-		}
-		jidDecodeCache.set(jid, undefined)
+		setBoundedCache(jidDecodeCache, jid, undefined)
 		return undefined
 	}
 
@@ -96,10 +105,7 @@ export const jidDecode = (jid: string | undefined): FullJid | undefined => {
 		domainType,
 		device: device ? +device : undefined
 	}
-	if (jidDecodeCache.size > MAX_CACHE_SIZE) {
-		jidDecodeCache.clear()
-	}
-	jidDecodeCache.set(jid, decoded)
+	setBoundedCache(jidDecodeCache, jid, decoded)
 	return decoded
 }
 
@@ -141,24 +147,20 @@ export const jidNormalizedUser = (jid: string | undefined) => {
 	}
 	const cached = jidNormalizedUserCache.get(jid)
 	if (cached !== undefined) {
+		jidNormalizedUserCache.delete(jid)
+		jidNormalizedUserCache.set(jid, cached)
 		return cached
 	}
 
 	const result = jidDecode(jid)
 	if (!result) {
-		if (jidNormalizedUserCache.size > MAX_CACHE_SIZE) {
-			jidNormalizedUserCache.clear()
-		}
-		jidNormalizedUserCache.set(jid, '')
+		setBoundedCache(jidNormalizedUserCache, jid, '')
 		return ''
 	}
 
 	const { user, server } = result
 	const normalized = jidEncode(user, server === 'c.us' ? 's.whatsapp.net' : (server as JidServer))
-	if (jidNormalizedUserCache.size > MAX_CACHE_SIZE) {
-		jidNormalizedUserCache.clear()
-	}
-	jidNormalizedUserCache.set(jid, normalized)
+	setBoundedCache(jidNormalizedUserCache, jid, normalized)
 	return normalized
 }
 

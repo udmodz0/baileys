@@ -47,9 +47,9 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 		return client.joinGroupCall(invite, opts)
 	}
 
-	callFn.accept = async (isMicEnabled = true) => {
+	callFn.accept = async (isMicEnabled = true, isCameraEnabled?: boolean) => {
 		const client = await getVoipClient()
-		return client.acceptCall(isMicEnabled)
+		return client.acceptCall(isMicEnabled, isCameraEnabled)
 	}
 
 	callFn.client = getVoipClient
