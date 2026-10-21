@@ -1609,7 +1609,9 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 				})
 			])
 		} finally {
-			await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack receipt'))
+			if (!(node as any)[Symbol.for('baileys.ackedByVoip')]) {
+				await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack receipt'))
+			}
 		}
 	}
 
@@ -1899,7 +1901,9 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 		} catch (error) {
 			logger.error({ error, node: binaryNodeToString(node) }, 'error in handling call')
 		} finally {
-			await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'))
+			if (!(node as any)[Symbol.for('baileys.ackedByVoip')]) {
+				await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'))
+			}
 		}
 	}
 

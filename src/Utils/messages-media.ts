@@ -432,35 +432,66 @@ export async function generateThumbnail(
 }
 
 export const getHttpStream = async (url: string | URL, options: RequestInit & { isStream?: true } = {}) => {
-	try {
-		const axios = (await import('axios')).default
-		const response = await axios.get(url.toString(), {
-			responseType: 'stream',
-			headers: {
-				'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-				Accept: '*/*',
-				...(options.headers as any)
-			}
-		})
-		return response.data
-	} catch (err: any) {
-		const response = await fetch(url.toString(), {
-			dispatcher: options.dispatcher,
-			method: 'GET',
-			headers: {
-				'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-				Accept: '*/*',
-				'Accept-Encoding': 'identity',
-				...(options.headers as any)
-			}
-		})
-		if (!response.ok) {
-			throw new Boom(`Failed to fetch stream from ${url}`, { statusCode: response.status, data: { url } })
+	const MAX_RETRIES = 3
+	let lastErr: any
+
+	for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+		try {
+			const axios = (await import('axios')).default
+			const response = await axios.get(url.toString(), {
+				responseType: 'stream',
+				timeout: 30_000,
+				headers: {
+					'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+					Accept: '*/*',
+					...(options.headers as any)
+				}
+			})
+			return response.data
+		} catch (axiosErr: any) {
+			lastErr = axiosErr
 		}
 
-		// @ts-ignore Node18+ Readable.fromWeb exists
-		return response.body instanceof Readable ? response.body : Readable.fromWeb(response.body as any)
+		// Fallback: native fetch with retry on network errors
+		try {
+			const response = await fetch(url.toString(), {
+				dispatcher: options.dispatcher,
+				method: 'GET',
+				headers: {
+					'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+					Accept: '*/*',
+					'Accept-Encoding': 'identity',
+					...(options.headers as any)
+				}
+			})
+			if (!response.ok) {
+				throw new Boom(`Failed to fetch stream from ${url}`, { statusCode: response.status, data: { url } })
+			}
+
+			// @ts-ignore Node18+ Readable.fromWeb exists
+			return response.body instanceof Readable ? response.body : Readable.fromWeb(response.body as any)
+		} catch (fetchErr: any) {
+			lastErr = fetchErr
+			// Only retry on network-level failures (not HTTP 4xx errors)
+			const isNetworkErr =
+				fetchErr?.code === 'ECONNRESET' ||
+				fetchErr?.code === 'ECONNREFUSED' ||
+				fetchErr?.code === 'ETIMEDOUT' ||
+				fetchErr?.type === 'system' ||
+				fetchErr?.message?.includes('fetch failed') ||
+				fetchErr?.message?.includes('socket hang up') ||
+				fetchErr?.message?.includes('network timeout')
+
+			if (!isNetworkErr || attempt >= MAX_RETRIES) {
+				throw lastErr
+			}
+
+			const backoffMs = 500 * (attempt + 1)
+			await new Promise(r => setTimeout(r, backoffMs))
+		}
 	}
+
+	throw lastErr
 }
 
 type EncryptedStreamOptions = {
@@ -706,6 +737,12 @@ export const downloadEncryptedContent = async (
 			remainingBytes = data.slice(decryptLength)
 			data = data.slice(0, decryptLength)
 
+			// Skip if we don't yet have a full AES block to work with
+			if (data.length === 0) {
+				callback()
+				return
+			}
+
 			if (!aes) {
 				let ivValue = iv
 				if (firstBlockIsIV) {
@@ -721,6 +758,11 @@ export const downloadEncryptedContent = async (
 				}
 			}
 
+			if (data.length === 0) {
+				callback()
+				return
+			}
+
 			try {
 				pushBytes(aes.update(data), b => this.push(b))
 				callback()
@@ -729,11 +771,41 @@ export const downloadEncryptedContent = async (
 			}
 		},
 		final(callback) {
+			// aes may be undefined if the stream carried fewer than 16 bytes total
+			if (!aes) {
+				callback()
+				return
+			}
+
 			try {
+				// Flush any remaining bytes that didn't fill a full AES block.
+				// Without auto-padding these must be processed via update(), not final().
+				if (remainingBytes.length > 0) {
+					// Disable auto-padding so we can push the partial block through update()
+					aes.setAutoPadding(false)
+					try {
+						pushBytes(aes.update(remainingBytes), b => this.push(b))
+					} catch (_) {
+						// Ignore errors on the leftover partial block — data may be truncated
+					}
+					remainingBytes = Buffer.from([])
+				}
+
 				pushBytes(aes.final(), b => this.push(b))
 				callback()
 			} catch (error: any) {
-				callback(error)
+				// Treat PKCS7 padding failures on a truncated stream as a soft EOF
+				// rather than crashing the entire pipeline.
+				if (
+					error?.message?.includes('wrong final block length') ||
+					error?.message?.includes('bad decrypt') ||
+					error?.message?.includes('EVP_DecryptFinal_ex')
+				) {
+					console.warn('[media-download] Stream ended with incomplete AES block (truncated download). Partial content returned.')
+					callback()
+				} else {
+					callback(error)
+				}
 			}
 		}
 	})

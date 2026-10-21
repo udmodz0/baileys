@@ -222,7 +222,7 @@ export const getBizBinaryNode = (message: proto.IMessage): BinaryNode => {
 		}
 	}
 
-	if (flowMsg || message.buttonsMessage || message.templateMessage) {
+	if (flowMsg || message.interactiveMessage?.carouselMessage || message.buttonsMessage || message.templateMessage) {
 		return {
 			tag: 'biz',
 			attrs: bizAttributes,

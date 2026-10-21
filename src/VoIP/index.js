@@ -1,969 +1,645 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { EventEmitter } from 'node:events';
-import { createHmac, randomBytes } from 'node:crypto';
-import { WasmEngine } from './wasm-engine.js';
-import { RelayRtcTransport } from './relay-transport.js';
-import { SignalingBridge } from './signaling.js';
-import { AudioFeeder } from './audio-feeder.js';
-import { VideoFeeder, VIDEO_FORMAT_I420 } from './video-feeder.js';
-import { CallState } from './types.js';
-export { CallState };
+import { VoipClient, ActiveCall } from './voipClient.js';
+import { WaVoipCoordinator } from './WaVoipCoordinator.js';
+import { CallDirection, CallMediaType, CallState, EndCallReason, PayloadType } from './types.js';
 
-const SHA256_LEN = 32;
-
-
-const toBareJid = jid => {
-    if (!jid) return jid;
-    const value = String(jid);
-    const at = value.indexOf("@");
-    if (at < 0) return value;
-    const user = value.slice(0, at).split(":")[0];
-    return `${user}@${value.slice(at + 1)}`;
+const RESOLUTION_PRESETS = {
+    '240p': { width: 320, height: 240, frameRate: 20 },
+    '360p': { width: 640, height: 360, frameRate: 30 },
+    '480p': { width: 854, height: 480, frameRate: 30 },
+    '720p': { width: 1280, height: 720, frameRate: 30 },
+    '1080p': { width: 1920, height: 1080, frameRate: 30 },
 };
 
-
-const computeHkdf = (key, salt, info, length) => {
-    const effectiveSalt = salt && salt.length > 0 ? Buffer.from(salt) : Buffer.alloc(SHA256_LEN, 0);
-    const prk = createHmac("sha256", effectiveSalt).update(key).digest();
-    const blocks = Math.ceil(length / SHA256_LEN);
-    const okm = Buffer.alloc(blocks * SHA256_LEN);
-    let prev = Buffer.alloc(0);
-
-    for (let i = 1; i <= blocks; i += 1) {
-        prev = createHmac("sha256", prk)
-            .update(prev)
-            .update(info)
-            .update(Buffer.from([i]))
-            .digest();
-        prev.copy(okm, (i - 1) * SHA256_LEN);
+function resolveVideoConfig(resolution, sourceDims) {
+    if (!resolution) {
+        if (!sourceDims?.width || !sourceDims?.height)
+            return undefined;
+        return applyOrientation(RESOLUTION_PRESETS['480p'], sourceDims);
     }
-
-    return new Uint8Array(okm.buffer, okm.byteOffset, length);
-};
-
-const computeHmacSha256 = (data, key) => {
-    const result = createHmac("sha256", Buffer.from(key)).update(data).digest();
-    return new Uint8Array(result.buffer, result.byteOffset, result.byteLength);
-};
-
-const isCallReceiptNode = node => {
-    if (node?.tag !== "receipt") return false;
-    const child = Array.isArray(node.content) ? node.content[0] : null;
-    return !!(child?.attrs?.["call-id"] || child?.attrs?.call_id);
-};
-
-export class ActiveCall extends EventEmitter {
-    constructor(callId, engine, durationMs) {
-        super();
-        this.callId = callId;
-        this.engine = engine;
-        this._state = CallState.Idle;
-        this._endResolver = undefined;
-        this._endPromise = undefined;
-        this._endTimer = null;
-        this._ended = false;
-        this._audioSource = "silence";
-
-        this.end = () => {
-            if (this._ended) return;
-            try { this.engine.endCall(0, true); } catch {}
-            this._forceEnd("local_end");
-        };
-
-        this.mute = muted => {
-            try { this.engine.setMute(muted); } catch {}
-        };
-
-        this.waitForEnd = () => this._endPromise;
-
-        this._playlist = [];
-        this._feeder = null;
-        this._idleTimer = null;
-        this._endWhenQueueEmpty = true;
-        this._idleGraceMs = 0;
-
-        this._attachFeeder = feeder => {
-            this._feeder = feeder;
-        };
-
-        this.play = source => {
-            this._playlist = [];
-            if (this._feeder) {
-                this._feeder.clearPlaylist();
-                this._feeder.enqueue(source);
-                this._feeder.skip();
-                return true;
-            }
-            this._playlist.push(source);
-            return false;
-        };
-
-        this.enqueue = source => {
-            this._clearIdleTimer();
-            if (this._feeder) {
-                return this._feeder.enqueue(source);
-            }
-            const tracks = Array.isArray(source) ? source : [source];
-            for (const track of tracks) {
-                if (track) {
-                    this._playlist.push(track);
-                }
-            }
-            return this._playlist.length;
-        };
-
-        this.skip = () => this._feeder?.skip() ?? false;
-
-        this.queued = () => this._feeder?.playlistLength ?? this._playlist.length;
-
-        this.nowPlaying = () => this._feeder?.currentTrack ?? null;
-
-        this._video = false;
-        this._videoSource = "black";
-        this._videoPlaylist = [];
-        this._videoFeeder = null;
-
-        this._attachVideoFeeder = feeder => {
-            this._videoFeeder = feeder;
-        };
-
-        this.playVideo = source => {
-            this._videoPlaylist = [];
-            if (this._videoFeeder) {
-                this._videoFeeder.clearPlaylist();
-                this._videoFeeder.enqueue(source);
-                this._videoFeeder.skip();
-                return true;
-            }
-            this._videoPlaylist.push(source);
-            return false;
-        };
-
-        this.enqueueVideo = source => {
-            if (this._videoFeeder) {
-                return this._videoFeeder.enqueue(source);
-            }
-            const tracks = Array.isArray(source) ? source : [source];
-            for (const track of tracks) {
-                if (track) {
-                    this._videoPlaylist.push(track);
-                }
-            }
-            return this._videoPlaylist.length;
-        };
-
-        this.skipVideo = () => this._videoFeeder?.skip() ?? false;
-
-        this.queuedVideo = () => this._videoFeeder?.playlistLength ?? this._videoPlaylist.length;
-
-        this.nowPlayingVideo = () => this._videoFeeder?.currentTrack ?? null;
-
-        this.isVideo = () => this._video;
-
-        this._screenShare = false;
-
-        this.startScreenShare = () => {
-            if (!this._video) {
-                throw new Error("screen share needs a video call: pass video: true, or screenShare: true which implies it");
-            }
-            this._screenShare = true;
-            try {
-                return this.engine.startScreenShare();
-            }
-            catch {
-                return undefined;
-            }
-        };
-
-        this.stopScreenShare = () => {
-            this._screenShare = false;
-            try {
-                return this.engine.stopScreenShare();
-            }
-            catch {
-                return undefined;
-            }
-        };
-
-        this.isScreenShare = () => this._screenShare;
-
-        this._onVideoTrackStart = track => {
-            this.emit("videotrack", track);
-        };
-
-        this._onVideoTrackEnd = track => {
-            this.emit("videotrackend", track);
-        };
-
-        this._clearIdleTimer = () => {
-            if (this._idleTimer) {
-                clearTimeout(this._idleTimer);
-                this._idleTimer = null;
-            }
-        };
-
-        this._onTrackStart = track => {
-            this._clearIdleTimer();
-            this.emit("track", track);
-        };
-
-        this._onTrackEnd = track => {
-            this.emit("trackend", track);
-        };
-
-        this._onPlaylistIdle = () => {
-            this.emit("idle");
-            if (!this._endWhenQueueEmpty) {
-                return;
-            }
-            this._clearIdleTimer();
-            this._idleTimer = setTimeout(() => {
-                this._idleTimer = null;
-                if (this._feeder?.playlistLength || this._feeder?.currentTrack) {
-                    return;
-                }
-                this.end();
-            }, this._idleGraceMs);
-        };
-
-        this._updateState = state => {
-            this._state = state;
-            if (state === CallState.PreacceptReceived) {
-                this.emit("ringing");
-            } else if (state === CallState.Active) {
-                this.emit("connected");
-                if (this._screenShare) {
-                    try { this.engine.startScreenShare(); } catch {}
-                }
-            } else if (state === CallState.Idle || state === CallState.Ending) {
-                this._forceEnd("ended");
-            }
-        };
-
-        this._emitAudio = pcm => {
-            this.emit("audio", pcm);
-        };
-
-        this._forceEnd = reason => {
-            if (this._ended) return;
-            this._ended = true;
-            this._clearIdleTimer();
-            if (this._endTimer) {
-                clearTimeout(this._endTimer);
-                this._endTimer = null;
-            }
-            this.emit("ended", reason);
-            this._endResolver(reason);
-        };
-
-        this._endPromise = new Promise(resolve => {
-            this._endResolver = resolve;
-        });
-
-        if (durationMs > 0) {
-            this._endTimer = setTimeout(() => this.end(), durationMs);
-        }
+    if (typeof resolution === 'object')
+        return resolution;
+    const key = String(resolution).trim().toLowerCase();
+    const preset = RESOLUTION_PRESETS[key];
+    if (!preset) {
+        const known = Object.keys(RESOLUTION_PRESETS).join(', ');
+        throw new Error(`Unknown resolution "${resolution}". Use one of: ${known}, or pass { width, height, frameRate } directly.`);
     }
-
-    get state() {
-        return this._state;
-    }
+    return applyOrientation(preset, sourceDims);
 }
 
-
-export class VoipClient {
-    constructor(config = {}) {
-        this._config = config;
-        this._log = typeof config.logger === 'function'
-            ? config.logger
-            : config.debug ? (...args) => console.log(...args) : () => {};
-        this._engine = null;
-        this._relay = null;
-        this._signaling = null;
-        this._sock = config.socket || config.sock || config.conn || null;
-        this._activeCall = null;
-        this._externalSocket = !!this._sock;
-        this._capturePtr = 0;
-        this._captureChunkBytes = 0;
-        this._captureSampleRate = 16000;
-        this._captureChannels = 1;
-        this._captureFramesPerChunk = 320;
-        this._feeder = null;
-        this._videoFeeder = null;
-        this._wsCallHandler = null;
-        this._wsReceiptHandler = null;
-        this._captureStartRequested = false;
-        this._audioStartTimer = null;
-
-        this.connect = async () => {
-            if (!this._sock) {
-                throw new Error('VoipClient needs the socket you are already logged in with: new VoipClient({ socket: sock }). It never opens a session of its own, so there is no second pairing or QR scan.');
-            }
-            if (!this._sock.ws) {
-                throw new Error('the socket has no websocket yet; call connect() once connection.update reports "open"');
-            }
-            await this._initVoipStack();
-        };
-
-        this.attach = async socket => {
-            if (!socket) {
-                throw new Error('attach needs the reconnected socket');
-            }
-            this._detachSocketHandlers();
-            this._sock = socket;
-            this._externalSocket = true;
-            this._signaling?.setSocket?.(socket);
-            this._bindSocketHandlers();
-        };
-
-        this.connectWithSocket = async socket => {
-            if (!socket) {
-                throw new Error('connectWithSocket needs the socket you are already logged in with');
-            }
-            this._detachSocketHandlers();
-            this._sock = socket;
-            this._externalSocket = true;
-            this._signaling?.setSocket?.(socket);
-            await this.connect();
-        };
-
-        this.call = async (phoneNumber, opts = {}) => {
-            if (!this._engine || !this._signaling) {
-                throw new Error("Not connected. Call connect() first.");
-            }
-
-            if (this._activeCall) {
-                try { this._activeCall._forceEnd("replaced"); } catch {}
-                try { this._engine?.endCall?.(0, true); } catch {}
-                try { this._feeder?.stop(); } catch {}
-                this._feeder = null;
-                try { this._videoFeeder?.stop(); } catch {}
-                this._videoFeeder = null;
-                this._activeCall = null;
-            }
-
-            const targetNumber = phoneNumber.replace(/\D/g, "");
-            if (!targetNumber) {
-                throw new Error("Nomor target tidak valid.");
-            }
-
-            const targetPnJid = `${targetNumber}@s.whatsapp.net`;
-            const durationMs = opts.durationMs ?? 120000;
-            const audioSource = opts.audioSource ?? "silence";
-
-            const peerLid = await this._signaling.resolveLid(targetPnJid);
-            if (!peerLid) {
-                throw new Error(`Tidak bisa resolve LID untuk ${targetPnJid}. Pastikan target valid dan sudah tersimpan mapping LID/PN atau USync LID bisa diakses.`);
-            }
-
-            const peerJid = peerLid;
-            const peerPn = targetPnJid;
-            const isLidCall = true;
-
-            for (const jid of [targetPnJid, peerLid]) {
-                try { await this._sock.presenceSubscribe(jid); } catch {}
-            }
-            await new Promise(resolve => setTimeout(resolve, 150));
-
-            let peerDeviceJids = [];
-            try {
-                peerDeviceJids = await this._signaling.discoverPeerDevices(peerLid);
-            } catch (err) {
-                this._log("[RTC DISCOVER DEVICES ERROR]", err?.message || err);
-            }
-
-            const deviceList = peerDeviceJids.length ? peerDeviceJids : [toBareJid(peerLid)];
-
-            try {
-                await this._signaling.ensureSessionsForPeers(deviceList);
-            } catch (err) {
-                this._log("[RTC ENSURE SESSIONS WARNING]", err?.message || err);
-            }
-
-            await new Promise(resolve => setTimeout(resolve, 100));
-
-            let tcToken = null;
-            try {
-                this._signaling.issueTcToken(peerLid).catch(err => {
-                    this._log("[RTC ISSUE TC TOKEN ASYNC ERROR]", err?.message || err);
-                });
-
-                tcToken = await Promise.race([
-                    this._signaling.ensureTcToken(peerLid, targetPnJid).catch(err => {
-                        this._log("[RTC ENSURE TC TOKEN ERROR]", err?.message || err);
-                        return null;
-                    }),
-                    new Promise(resolve => setTimeout(() => resolve(null), 1500))
-                ]);
-            } catch (err) {
-                this._log("[RTC TC TOKEN FAST PATH ERROR]", err?.message || err);
-            }
-
-            if (!tcToken || !tcToken.length) {
-                this._log("[RTC TC TOKEN WARNING] TC token kosong, lanjut startCall dengan token kosong.");
-                tcToken = undefined;
-            }
-
-            const callId = ("00" + randomBytes(16).toString("hex").slice(2)).toUpperCase();
-            const call = new ActiveCall(callId, this._engine, durationMs);
-
-            call._audioSource = audioSource;
-            call._audioStartDelayMs = Number(opts.audioStartDelayMs ?? opts.audioDelayMs ?? 1800) || 0;
-            call._playlist = Array.isArray(opts.playlist) ? opts.playlist.filter(Boolean) : [];
-            call._endWhenQueueEmpty = opts.endWhenQueueEmpty ?? true;
-            call._idleGraceMs = Number(opts.idleGraceMs ?? 0) || 0;
-            call._screenShare = !!opts.screenShare;
-            call._video = !!(opts.video ?? opts.isVideo) || call._screenShare;
-            call._videoSource = opts.videoSource ?? "black";
-            call._videoPlaylist = Array.isArray(opts.videoPlaylist) ? opts.videoPlaylist.filter(Boolean) : [];
-            this._activeCall = call;
-
-            call.once("ended", () => {
-                if (this._activeCall === call) this._activeCall = null;
-            });
-
-            call.once("error", () => {
-                if (this._activeCall === call) this._activeCall = null;
-            });
-
-            this._log("[RTC START CALL PARAMS]", {
-                peerJid,
-                peerPn,
-                peerList: deviceList,
-                callId,
-                isLidCall,
-                targetPnJid,
-                peerLid,
-                hasTcToken: !!tcToken,
-                tcTokenLength: tcToken?.length || 0
-            });
-
-            try {
-                const startResult = this._engine.startCall({
-                    peerJid,
-                    peerPn,
-                    peerList: deviceList,
-                    callId,
-                    isVideo: call._video,
-                    isLidCall,
-                    isFromDialer: false,
-                    extraData: tcToken
-                });
-                this._log("[RTC START CALL RESULT]", startResult);
-            } catch (err) {
-                if (this._activeCall === call) this._activeCall = null;
-                try { call._forceEnd("start_call_failed"); } catch {}
-                throw err;
-            }
-
-            return call;
-        };
-
-        this.callGroup = async (groupJid, opts = {}) => {
-            if (!this._engine || !this._signaling) {
-                throw new Error("Not connected. Call connect() first.");
-            }
-            if (typeof groupJid !== "string" || !groupJid.endsWith("@g.us")) {
-                throw new Error(`${JSON.stringify(groupJid)} is not a group jid`);
-            }
-
-            const metadata = opts.metadata ?? await this._sock.groupMetadata(groupJid);
-            const selfPn = toBareJid(this._sock.authState?.creds?.me?.id ?? this._sock.user?.id ?? "");
-            const selfLid = toBareJid(this._sock.authState?.creds?.me?.lid ?? "");
-            const members = (metadata?.participants ?? [])
-                .map(participant => toBareJid(participant.id ?? participant.jid ?? ""))
-                .filter(jid => jid && jid !== selfPn && jid !== selfLid);
-            const wanted = Array.isArray(opts.participants) && opts.participants.length
-                ? opts.participants.map(toBareJid)
-                : members;
-
-            if (!wanted.length) {
-                throw new Error(`no one to call in ${groupJid}`);
-            }
-
-            const pnUserJids = [];
-            const lidUserJids = [];
-            const deviceJidsCsv = [];
-
-            for (const member of wanted) {
-                const isLid = member.endsWith("@lid");
-                const lid = isLid ? member : await this._signaling.resolveLid(member).catch(() => null);
-                const pn = isLid ? "" : member;
-                if (pn) {
-                    pnUserJids.push(pn);
-                }
-                if (lid) {
-                    lidUserJids.push(lid);
-                    let devices = [];
-                    try {
-                        devices = await this._signaling.discoverPeerDevices(lid);
-                    } catch (err) {
-                        this._log("[RTC GROUP DISCOVER DEVICES ERROR]", member, err?.message || err);
-                    }
-                    deviceJidsCsv.push((devices.length ? devices : [lid]).join(","));
-                }
-            }
-
-            if (!lidUserJids.length) {
-                throw new Error(`could not resolve a LID for anyone in ${groupJid}`);
-            }
-
-            const flatDevices = deviceJidsCsv.join(",").split(",").filter(Boolean);
-            try {
-                await this._signaling.ensureSessionsForPeers(flatDevices);
-            } catch (err) {
-                this._log("[RTC GROUP ENSURE SESSIONS WARNING]", err?.message || err);
-            }
-
-            const callId = ("00" + randomBytes(16).toString("hex").slice(2)).toUpperCase();
-            const call = new ActiveCall(callId, this._engine, opts.durationMs ?? 120000);
-
-            call._audioSource = opts.audioSource ?? "silence";
-            call._audioStartDelayMs = Number(opts.audioStartDelayMs ?? opts.audioDelayMs ?? 1800) || 0;
-            call._playlist = Array.isArray(opts.playlist) ? opts.playlist.filter(Boolean) : [];
-            call._endWhenQueueEmpty = opts.endWhenQueueEmpty ?? true;
-            call._idleGraceMs = Number(opts.idleGraceMs ?? 0) || 0;
-            call._screenShare = !!opts.screenShare;
-            call._video = !!(opts.video ?? opts.isVideo) || call._screenShare;
-            call._videoSource = opts.videoSource ?? "black";
-            call._videoPlaylist = Array.isArray(opts.videoPlaylist) ? opts.videoPlaylist.filter(Boolean) : [];
-            call.groupJid = groupJid;
-            this._activeCall = call;
-
-            call.once("ended", () => {
-                if (this._activeCall === call) this._activeCall = null;
-            });
-
-            this._log("[RTC START GROUP CALL PARAMS]", { groupJid, callId, pnUserJids, lidUserJids, deviceJidsCsv });
-
-            try {
-                const startResult = this._engine.startGroupCall({
-                    pnUserJids,
-                    lidUserJids,
-                    deviceJidsCsv,
-                    callId,
-                    isVideo: call._video,
-                    groupJid,
-                    chatName: metadata?.subject ?? ""
-                });
-                this._log("[RTC START GROUP CALL RESULT]", startResult);
-            } catch (err) {
-                if (this._activeCall === call) this._activeCall = null;
-                try { call._forceEnd("start_group_call_failed"); } catch {}
-                throw err;
-            }
-
-            return call;
-        };
-
-        this.joinGroupCall = async (invite, opts = {}) => {
-            if (!this._engine || !this._signaling) {
-                throw new Error("Not connected. Call connect() first.");
-            }
-            const callId = invite?.callId ?? invite?.id;
-            const groupJid = invite?.groupJid ?? invite?.from;
-            const callCreatorJid = invite?.callCreatorJid ?? invite?.creator ?? invite?.from;
-            if (!callId || !callCreatorJid) {
-                throw new Error("joinGroupCall needs at least { callId, callCreatorJid } from the incoming offer");
-            }
-
-            const call = new ActiveCall(callId, this._engine, opts.durationMs ?? 0);
-            call._audioSource = opts.audioSource ?? "silence";
-            call._audioStartDelayMs = Number(opts.audioStartDelayMs ?? opts.audioDelayMs ?? 1800) || 0;
-            call._playlist = Array.isArray(opts.playlist) ? opts.playlist.filter(Boolean) : [];
-            call._endWhenQueueEmpty = opts.endWhenQueueEmpty ?? true;
-            call._idleGraceMs = Number(opts.idleGraceMs ?? 0) || 0;
-            call._screenShare = !!opts.screenShare;
-            call._video = !!(opts.video ?? opts.isVideo) || call._screenShare;
-            call._videoSource = opts.videoSource ?? "black";
-            call._videoPlaylist = Array.isArray(opts.videoPlaylist) ? opts.videoPlaylist.filter(Boolean) : [];
-            call.groupJid = groupJid;
-            this._activeCall = call;
-
-            call.once("ended", () => {
-                if (this._activeCall === call) this._activeCall = null;
-            });
-
-            try {
-                const result = this._engine.joinOngoingCall({
-                    callId,
-                    callCreatorJid,
-                    initialPeerJid: invite?.initialPeerJid ?? callCreatorJid,
-                    pnUserJids: invite?.pnUserJids ?? [],
-                    lidUserJids: invite?.lidUserJids ?? [],
-                    deviceJidsCsv: invite?.deviceJidsCsv ?? [],
-                    groupJid: groupJid ?? "",
-                    isVideo: call._video,
-                    joinAndAccept: opts.joinAndAccept ?? true,
-                    chatName: invite?.chatName ?? ""
-                });
-                this._log("[RTC JOIN CALL RESULT]", result);
-            } catch (err) {
-                if (this._activeCall === call) this._activeCall = null;
-                try { call._forceEnd("join_call_failed"); } catch {}
-                throw err;
-            }
-
-            return call;
-        };
-
-        this.acceptCall = (isMicEnabled = true, isCameraEnabled) => {
-            const isVideo = isCameraEnabled !== undefined ? isCameraEnabled : (this._activeCall?._video ?? false);
-            return this._engine?.acceptCall(isMicEnabled, isVideo);
-        };
-
-        this.disconnect = () => {
-            this._activeCall?._forceEnd("disconnect");
-            this._activeCall = null;
-            this._captureStartRequested = false;
-            try { this._feeder?.stop(); } catch {}
-            this._feeder = null;
-            try { this._videoFeeder?.stop(); } catch {}
-            this._videoFeeder = null;
-            if (this._audioStartTimer) {
-                clearTimeout(this._audioStartTimer);
-                this._audioStartTimer = null;
-            }
-            try { this._signaling?.attachEngine?.(null); } catch {}
-            this._detachSocketHandlers();
-            this._relay?.closeAll();
-            this._engine?.destroy();
-            if (!this._externalSocket) {
-                this._sock?.end?.();
-            }
-            this._engine = null;
-            this._relay = null;
-            this._signaling = null;
-            if (!this._externalSocket) {
-                this._sock = null;
-            }
-        };
-
-        this.resetCallState = () => {
-            try { this._activeCall?._forceEnd("reset"); } catch {}
-            try { this._engine?.endCall?.(0, true); } catch {}
-            try { this._feeder?.stop(); } catch {}
-            this._feeder = null;
-            try { this._videoFeeder?.stop(); } catch {}
-            this._videoFeeder = null;
-            if (this._audioStartTimer) {
-                clearTimeout(this._audioStartTimer);
-                this._audioStartTimer = null;
-            }
-            this._captureStartRequested = false;
-            this._activeCall = null;
-        };
-
-        this._initVoipStack = async () => {
-            if (!this._sock) {
-                throw new Error("Socket Baileys belum tersedia.");
-            }
-
-            this._signaling = new SignalingBridge({
-                sock: this._sock,
-                logger: this._config.logger,
-                debug: this._config.debug
-            });
-            await this._signaling.init();
-
-            this._relay = new RelayRtcTransport({
-                onTransportMessage: (data, ip, port) => this._engine?.handleOnTransportMessage(data, ip, port),
-                onIceRtt: (rttMs, ip, port) => this._engine?.updateIceRtt(rttMs, ip, port)
-            });
-
-            this._engine = new WasmEngine({
-                callbacks: {
-                    onSignalingXmpp: (peerJid, callId, xmlPayload) => {
-                        this._log("[RTC WASM SIGNALING XMPP]", {
-                            peerJid,
-                            callId,
-                            payloadLength: xmlPayload?.length || 0
-                        });
-                        return this._signaling.sendSignaling(peerJid, callId, xmlPayload);
-                    },
-                    onCallEvent: (eventType, eventData) => this._handleCallEvent(eventType, eventData),
-                    sendDataToRelay: (data, ip, port) => this._relay.send(data, ip, port),
-                    onAudioCaptureInit: config => this._handleAudioCaptureInit(config),
-                    onAudioCaptureStart: () => this._handleAudioCaptureStart(),
-                    onAudioCaptureStop: () => this._handleAudioCaptureStop(),
-                    onAudioPlaybackData: audioData => this._activeCall?._emitAudio(audioData),
-                    onVideoCaptureStart: config => this._handleVideoCaptureStart(config),
-                    onVideoCaptureStop: () => this._handleVideoCaptureStop(),
-                    onDesktopCaptureStart: config => this._handleDesktopCaptureStart(config),
-                    onDesktopCaptureStop: () => this._handleDesktopCaptureStop(),
-                    cryptoHkdf: computeHkdf,
-                    hmacSha256: computeHmacSha256
-                }
-            });
-
-            await this._engine.initialize();
-            this._signaling.attachEngine(this._engine);
-
-            const selfPnJidRaw =
-                this._sock.authState?.creds?.me?.id ||
-                this._sock.authState?.creds?.me?.jid ||
-                this._sock.user?.id ||
-                this._sock.user?.jid;
-
-            const selfPnJid = toBareJid(selfPnJidRaw);
-            const selfLidJid =
-                this._sock.authState?.creds?.me?.lid ||
-                this._sock.authState?.creds?.me?.lidJid ||
-                "";
-
-            if (!selfPnJid) {
-                throw new Error("Tidak bisa membaca JID bot dari socket utama.");
-            }
-
-            this._log("[RTC SELF JID]", { selfPnJid, selfLidJid });
-
-            this._engine.initVoipStack(selfPnJid, selfPnJid, selfLidJid);
-            await this._engine.waitForVoipStackReady();
-
-            try { this._engine.updateNetworkMedium(2, 0); } catch {}
-
-            this._bindSocketHandlers();
-        };
-
-        this._detachSocketHandlers = () => {
-            const ws = this._sock?.ws;
-            if (ws?.off) {
-                try { if (this._wsCallHandler) ws.off("CB:call", this._wsCallHandler); } catch {}
-                try { if (this._wsReceiptHandler) ws.off("CB:receipt", this._wsReceiptHandler); } catch {}
-            }
-            this._wsCallHandler = null;
-            this._wsReceiptHandler = null;
-        };
-
-        this._bindSocketHandlers = () => {
-            if (!this._sock?.ws?.on) {
-                return;
-            }
-            this._detachSocketHandlers();
-
-            this._wsCallHandler = node => {
-                const signaling = this._signaling;
-                const engine = this._engine;
-                if (!signaling || !engine) return;
-                if (typeof engine.isInitialized === "function" && !engine.isInitialized()) return;
-                signaling.processIncomingCall(node, engine, this._activeCall?.callId ?? "");
-            };
-
-            this._wsReceiptHandler = node => {
-                if (!isCallReceiptNode(node)) return;
-                const signaling = this._signaling;
-                const engine = this._engine;
-                if (!signaling || !engine) return;
-                if (typeof engine.isInitialized === "function" && !engine.isInitialized()) return;
-                signaling.processIncomingReceipt(node, engine, this._activeCall?.callId ?? "");
-            };
-
-            this._sock.ws.on("CB:call", this._wsCallHandler);
-            this._sock.ws.on("CB:receipt", this._wsReceiptHandler);
-        };
-
-        this._handleCallEvent = (eventType, eventData) => {
-            this._log("[RTC CALL EVENT]", { eventType, hasData: !!eventData, data: eventData });
-
-            if (eventType === 16 && eventData) {
-                try {
-                    const parsed = JSON.parse(eventData);
-                    const info = parsed.call_info ?? parsed.callInfo ?? {};
-                    const callState = Number(info.call_state ?? info.callState ?? 0);
-                    const callId = info.call_id ?? info.callId ?? "";
-                    const isVideo = !!(info.is_video ?? info.isVideo);
-
-                    this._log("[RTC CALL STATE]", callState);
-
-                    if (callState === CallState.ReceivedCall) {
-                        if (!this._activeCall || (callId && this._activeCall.callId !== callId)) {
-                            const call = new ActiveCall(callId, this._engine, 0);
-                            call._video = isVideo;
-                            call._state = CallState.ReceivedCall;
-                            this._activeCall = call;
-                        }
-                    }
-
-                    this._activeCall?._updateState(callState);
-
-                    if (callState === CallState.Active) {
-                        this._captureStartRequested = true;
-                        setTimeout(() => {
-                            try { this._startAudioFeeder?.(); } catch (err) {
-                                this._log("[RTC AUDIO START ON ACTIVE ERROR]", err?.message || err);
-                            }
-                            if (this._activeCall?._video && !this._videoFeeder) {
-                                try { this._startVideoFeeder?.({ width: 640, height: 480, fps: 24 }, false); } catch (err) {
-                                    this._log("[RTC VIDEO START ON ACTIVE ERROR]", err?.message || err);
-                                }
-                            }
-                        }, 300);
-                    }
-                } catch {}
-            } else if (eventType === 156 && eventData) {
-                try {
-                    const update = JSON.parse(eventData);
-                    this._relay?.updateRelayList(update);
-                } catch {}
-            } else if (eventType === 2) {
-                this._activeCall?._forceEnd("remote_end");
-            }
-        };
-
-        this._handleAudioCaptureInit = config => {
-            if (!this._engine) return;
-            this._captureSampleRate = config.sampleRate || 16000;
-            this._captureChannels = config.channels || 1;
-            this._captureFramesPerChunk = config.framesPerChunk || 320;
-            const chunkSamples = this._captureFramesPerChunk * this._captureChannels;
-            this._captureChunkBytes = chunkSamples * Float32Array.BYTES_PER_ELEMENT;
-            this._capturePtr = this._engine.malloc(this._captureChunkBytes);
-            if (this._captureStartRequested && this._activeCall?.state === CallState.Active) {
-                setTimeout(() => {
-                    try { this._startAudioFeeder?.(); } catch {}
-                }, 100);
-            }
-        };
-
-      this._startAudioFeeder = () => {
-    this._captureStartRequested = true;
-
-    if (this._activeCall?.state !== CallState.Active) {
-        this._log("[RTC AUDIO] capture siap, tunggu call active sebelum audio start");
-        return;
-    }
-
-    if (!this._engine || !this._capturePtr) {
-        this._log("[RTC AUDIO] capturePtr belum siap, audio feeder batal start");
-        return;
-    }
-
-    if (this._feeder) return;
-
-    const audioDelayMs = Number(this._activeCall?._audioStartDelayMs ?? 0) || 0;
-    if (audioDelayMs > 0 && !this._audioStartTimer) {
-        this._log("[RTC AUDIO] call active, audio ditunda:", audioDelayMs);
-        this._audioStartTimer = setTimeout(() => {
-            this._audioStartTimer = null;
-            if (this._activeCall?.state === CallState.Active) {
-                this._activeCall._audioStartDelayMs = 0;
-                this._startAudioFeeder();
-            }
-        }, audioDelayMs);
-        return;
-    }
-
-    if (this._audioStartTimer) return;
-
-    const call = this._activeCall;
-    const playlist = call?._playlist?.length ? [...call._playlist] : [call?._audioSource ?? "silence"];
-
-    this._log("[RTC AUDIO] start feeder:", {
-        playlist,
-        sampleRate: this._captureSampleRate,
-        channels: this._captureChannels,
-        framesPerChunk: this._captureFramesPerChunk
+function applyOrientation(preset, sourceDims) {
+    if (!sourceDims?.width || !sourceDims?.height)
+        return { ...preset };
+    const sourceIsPortrait = sourceDims.height > sourceDims.width;
+    const presetIsPortrait = preset.height > preset.width;
+    if (sourceIsPortrait === presetIsPortrait)
+        return { ...preset };
+    return { ...preset, width: preset.height, height: preset.width };
+}
+
+const VIDEO_EXTENSIONS = /\.(mp4|mov|webm|mkv|avi|m4v|3gp)(\?|#|$)/i;
+const AUDIO_EXTENSIONS = /\.(mp3|ogg|opus|wav|m4a|aac|flac|weba)(\?|#|$)/i;
+
+function detectKind(source) {
+    if (VIDEO_EXTENSIONS.test(source))
+        return 'video';
+    if (AUDIO_EXTENSIONS.test(source))
+        return 'audio';
+    return null;
+}
+
+function isUrl(source) {
+    return /^https?:\/\//i.test(source);
+}
+
+async function downloadToTemp(url, extHint, maxBytes, tmpDirOverride) {
+    const response = await fetch(url, {
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+        signal: AbortSignal.timeout(30_000),
     });
+    if (!response.ok)
+        throw new Error(`Download failed: HTTP ${response.status}`);
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared && declared > maxBytes)
+        throw new Error(`Download too large: ${declared} bytes (max ${maxBytes})`);
+    const data = Buffer.from(await response.arrayBuffer());
+    if (data.length > maxBytes)
+        throw new Error(`Download too large: ${data.length} bytes (max ${maxBytes})`);
+    const os = await import('node:os');
+    const tmpDir = tmpDirOverride || os.tmpdir();
+    if (!fs.existsSync(tmpDir))
+        fs.mkdirSync(tmpDir, { recursive: true });
+    const filePath = path.join(tmpDir, `voip_${Date.now()}_${Math.random().toString(36).slice(2, 8)}${extHint}`);
+    fs.writeFileSync(filePath, data);
+    return filePath;
+}
 
-    this._feeder = new AudioFeeder(
-        this._captureSampleRate,
-        this._captureChannels,
-        this._captureFramesPerChunk,
-        chunk => {
-            if (this._engine && this._capturePtr && (!this._engine.isInitialized || this._engine.isInitialized())) {
-                this._engine.sendAudioData(chunk, this._capturePtr);
-            }
-        },
-        undefined,
-        {
-            onTrackStart: track => call?._onTrackStart(track),
-            onTrackEnd: track => call?._onTrackEnd(track),
-            onIdle: () => call?._onPlaylistIdle(),
-            ffmpegPath: this._config.ffmpegPath
+async function probeMedia(filePath, ffprobePath) {
+    try {
+        const { execFile } = await import('node:child_process');
+        const { promisify } = await import('node:util');
+        const execFileAsync = promisify(execFile);
+        const { stdout } = await execFileAsync(ffprobePath, [
+            '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', filePath
+        ]);
+        const parsed = JSON.parse(stdout);
+        const duration = parsed?.format?.duration;
+        const durationMs = (!duration || isNaN(duration)) ? null : Math.ceil(parseFloat(duration) * 1000);
+        const videoStream = parsed?.streams?.find((s) => s.codec_type === 'video');
+        let width = videoStream?.width || null;
+        let height = videoStream?.height || null;
+        const rotation = getEffectiveRotation(videoStream);
+        if (width && height && Math.abs(rotation) % 180 === 90) {
+            [width, height] = [height, width];
         }
-    );
-
-    call?._attachFeeder(this._feeder);
-    this._feeder.start(playlist);
-};
-
-this._startVideoFeeder = (config, useDesktopCapture) => {
-    const call = this._activeCall;
-    const label = useDesktopCapture ? "SCREEN" : "VIDEO";
-    if (!call?._video) {
-        this._log(`[RTC ${label}] capture diminta tapi call ini bukan video, diabaikan`);
-        return;
+        return { durationMs, width, height };
     }
-    if (this._videoFeeder) {
-        return;
-    }
-    const width = config?.width ?? 640;
-    const height = config?.height ?? 480;
-    const fps = config?.fps ?? 24;
-    const playlist = call._videoPlaylist?.length ? [...call._videoPlaylist] : [call._videoSource ?? "black"];
-
-    this._log(`[RTC ${label}] start feeder:`, { width, height, fps, playlist });
-
-    this._videoFeeder = new VideoFeeder(
-        width,
-        height,
-        fps,
-        (frame, w, h, rate) => {
-            if (this._engine && (!this._engine.isInitialized || this._engine.isInitialized())) {
-                this._engine.sendVideoFrame(frame, w, h, rate, VIDEO_FORMAT_I420, 0, useDesktopCapture);
-            }
-        },
-        undefined,
-        {
-            onTrackStart: track => call._onVideoTrackStart(track),
-            onTrackEnd: track => call._onVideoTrackEnd(track),
-            ffmpegPath: this._config.ffmpegPath
-        }
-    );
-
-    call._attachVideoFeeder(this._videoFeeder);
-    this._videoFeeder.start(playlist);
-};
-
-this._stopVideoFeeder = label => {
-    this._log(`[RTC ${label}] stop feeder`);
-    try { this._videoFeeder?.stop(); } catch {}
-    this._videoFeeder = null;
-    try { this._engine?.releaseVideoFrameBuffer?.(); } catch {}
-};
-
-this._handleVideoCaptureStart = config => this._startVideoFeeder(config, false);
-this._handleVideoCaptureStop = () => this._stopVideoFeeder("VIDEO");
-this._handleDesktopCaptureStart = config => this._startVideoFeeder(config, true);
-this._handleDesktopCaptureStop = () => this._stopVideoFeeder("SCREEN");
-
-this._handleAudioCaptureStart = () => {
-    this._captureStartRequested = true;
-    if (this._activeCall?.state === CallState.Active) {
-        this._startAudioFeeder();
-    } else {
-        this._log("[RTC AUDIO] startCaptureJS diterima sebelum active, audio ditahan dulu");
-    }
-};
-
-        this._handleAudioCaptureStop = () => {
-            this._captureStartRequested = false;
-            this._feeder?.stop();
-            this._feeder = null;
-            try { this._videoFeeder?.stop(); } catch {}
-            this._videoFeeder = null;
-            if (this._engine && this._capturePtr) {
-                try { this._engine.free(this._capturePtr); } catch {}
-                this._capturePtr = 0;
-            }
-        };
+    catch {
+        return { durationMs: null, width: null, height: null };
     }
 }
 
-export { VideoFeeder, VIDEO_FORMAT_I420 } from './video-feeder.js';
-export { AudioFeeder } from './audio-feeder.js';
-export const makeVoipClient = async (socket, config = {}) => {
-    const client = new VoipClient({ ...config, socket });
-    await client.connect();
-    return client;
+function getEffectiveRotation(videoStream) {
+    const tagRotate = videoStream?.tags?.rotate;
+    if (tagRotate !== undefined) {
+        const n = parseInt(tagRotate, 10);
+        if (!isNaN(n)) return ((n % 360) + 360) % 360;
+    }
+    const matrixSideData = videoStream?.side_data_list?.find((sd) => sd.rotation !== undefined);
+    if (matrixSideData) {
+        const n = Math.round(matrixSideData.rotation);
+        if (!isNaN(n)) return ((n % 360) + 360) % 360;
+    }
+    return 0;
+}
+
+async function normalizeItem(item, ffprobePath, tmpDir) {
+    let kind;
+    let rawSource;
+    let autoAdvance = false;
+    if (typeof item === 'string') {
+        rawSource = item;
+        kind = detectKind(item) ?? 'audio';
+    }
+    else if (item && typeof item === 'object') {
+        autoAdvance = !!item.autoAdvance;
+        if (item.video) {
+            rawSource = item.video;
+            kind = 'video';
+        }
+        else if (item.audio) {
+            rawSource = item.audio;
+            kind = 'audio';
+        }
+        else {
+            throw new Error('Playlist item must be a string, or an object with a "video" or "audio" key.');
+        }
+    }
+    else {
+        throw new Error('Playlist item must be a string or an object.');
+    }
+    let source = rawSource;
+    let isTemp = false;
+    if (isUrl(rawSource)) {
+        const extHint = kind === 'video' ? '.mp4' : '.audio';
+        const maxBytes = kind === 'video' ? 50 * 1024 * 1024 : 20 * 1024 * 1024;
+        source = await downloadToTemp(rawSource, extHint, maxBytes, tmpDir);
+        isTemp = true;
+    }
+    else if (!fs.existsSync(rawSource)) {
+        throw new Error(`Media file not found: ${rawSource}`);
+    }
+    const probed = await probeMedia(source, ffprobePath);
+    const durationMs = probed.durationMs ?? undefined;
+    const result = { kind, source, isTemp, durationMs, autoAdvance };
+    if (kind === 'video' && probed.width && probed.height) {
+        result.sourceWidth = probed.width;
+        result.sourceHeight = probed.height;
+    }
+    return result;
+}
+
+class VoipCall extends EventEmitter {
+    #activeCall = null;
+    #coordinator = null;
+    #items;
+    #index = -1;
+    #ended = false;
+    #onRelease;
+    #autoEndCall;
+    #loop;
+    #onItemAdvance;
+    #target;
+    #autoDowngrade;
+    #startVideoOnFirst;
+    #videoDown = false;
+    #silenced = false;
+    _itemTimer = null;
+    constructor(items, onRelease, opts = {}) {
+        super();
+        this.#items = items;
+        this.#onRelease = onRelease;
+        this.#autoEndCall = opts.autoEndCall === undefined ? true : !!opts.autoEndCall;
+        this.#loop = !!opts.loop;
+        this.#onItemAdvance = opts.onItemAdvance;
+        this.#target = opts.target ?? null;
+        this.#autoDowngrade = opts.autoDowngrade === undefined ? true : !!opts.autoDowngrade;
+        this.#startVideoOnFirst = !!opts.startVideoOnFirst;
+    }
+    async _attach(activeCall) {
+        this.#activeCall = activeCall;
+        this.#coordinator = activeCall.coordinator;
+        activeCall.on('ringing', () => this.emit('ringing'));
+        activeCall.on('connected', () => {
+            this.emit('connected');
+            this._advance().catch((err) => this.emit('error', err));
+        });
+        activeCall.on('ended', (reason) => this._finish(reason));
+        activeCall.on('error', (err) => this.emit('error', err));
+        activeCall.on('peer_video', (change) => {
+            this._onPeerVideo(change).catch((err) => this.emit('error', err));
+        });
+        if (activeCall.ended) {
+            this._finish('ended');
+            return;
+        }
+        if (activeCall.connected) {
+            this.emit('connected');
+            this._advance().catch((err) => this.emit('error', err));
+        }
+        for (const ev of ['peer_mute', 'hand_raise', 'reaction', 'screen_share', 'peer_video', 'inbound_audio', 'inbound_video', 'audio_finished']) {
+            activeCall.on(ev, (...args) => this.emit(ev, ...args));
+        }
+    }
+    get callId() {
+        return this.#activeCall?.callId ?? null;
+    }
+    get target() {
+        return this.#target;
+    }
+    mute(value = true) {
+        return this.#activeCall?.setMute(value);
+    }
+    raiseHand(value = true) {
+        return this.#activeCall?.raiseHand(value);
+    }
+    shareScreen(value = true) {
+        return this.#activeCall?.shareScreen(value);
+    }
+    react(emoji) {
+        return this.#activeCall?.react(emoji) ?? false;
+    }
+    async upgradeToVideo() {
+        await this.#activeCall?.upgradeToVideo();
+        this.#videoDown = false;
+    }
+    get isVideoDowngraded() {
+        return this.#videoDown;
+    }
+    async _onPeerVideo(change) {
+        if (!this.#autoDowngrade || this.#ended || this.#silenced || this.#videoDown)
+            return;
+        if (change?.direction !== 'inbound' || change.active || !change.allOff)
+            return;
+        const current = this.#items[this.#index];
+        if (current?.kind !== 'video')
+            return;
+        const callId = this.#activeCall?.callId;
+        if (!callId)
+            return;
+        this.#videoDown = true;
+        try {
+            await this.#coordinator.stopVideoMidCall(callId, { keepSource: true });
+            this.emit('downgraded');
+        }
+        catch (err) {
+            this.#videoDown = false;
+            throw new Error(`Failed to downgrade call to audio: ${err?.message || err}`);
+        }
+    }
+
+    async _advance() {
+        if (this.#silenced)
+            return;
+        const previous = this.#items[this.#index] ?? null;
+        this.#index += 1;
+        let next = this.#items[this.#index];
+        if (!next) {
+            if (this.#loop && this.#items.length > 0) {
+                this.emit('playlist_looped');
+                this.#index = 0;
+                next = this.#items[0];
+            }
+            else {
+                this.emit('playlist_ended');
+                if (this.#autoEndCall) {
+                    this.end().catch((err) => this.emit('error', err));
+                }
+                return;
+            }
+        }
+        const isFirst = previous === null && this.#index === 0;
+        if (isFirst && next.kind === 'video' && this.#startVideoOnFirst) {
+            try {
+                await this.#coordinator.startVideoMidCall(this.#activeCall.callId);
+            }
+            catch (err) {
+                this.emit('error', new Error(`Failed to start video: ${err?.message || err}`));
+            }
+        }
+        if (!isFirst) {
+            const callId = this.#activeCall.callId;
+            const videoRunning = previous?.kind === 'video' && !this.#videoDown;
+            try {
+                if (next.kind === 'video') {
+                    if (previous && previous.kind === 'video') {
+                        await this.#coordinator.swapVideoSource(callId, next.source);
+                    }
+                    else {
+                        await this.#coordinator.loadVideo(callId, next.source);
+                    }
+                    await this.#coordinator.loadAudio(callId, next.source);
+                    if (!videoRunning) {
+                        await this.#coordinator.startVideoMidCall(callId);
+                    }
+                }
+                else {
+                    await this.#coordinator.loadAudio(callId, next.source);
+                    if (videoRunning) {
+                        await this.#coordinator.stopVideoMidCall(callId, { keepSource: true });
+                    }
+                }
+                this.#videoDown = false;
+            }
+            catch (err) {
+                this.emit('error', new Error(`Failed to advance to playlist item ${this.#index} (${next.kind} "${next.source}"): ${err?.message || err}`));
+            }
+            finally {
+                if (!this.#loop) {
+                    this._cleanupItem(previous);
+                }
+            }
+        }
+        this.emit('item', { index: this.#index, kind: next.kind, source: next.source });
+        this.#onItemAdvance?.(next);
+        if ((next.kind !== 'video' || next.autoAdvance) && next.durationMs) {
+            this._itemTimer = setTimeout(() => {
+                this._advance().catch((err) => this.emit('error', err));
+            }, next.durationMs);
+        }
+    }
+    _cleanupItem(item) {
+        if (item?.isTemp && fs.existsSync(item.source)) {
+            fs.unlink(item.source, () => { });
+        }
+    }
+    _finish(reason) {
+        if (this.#ended)
+            return;
+        this.#ended = true;
+        if (this._itemTimer)
+            clearTimeout(this._itemTimer);
+        for (const item of this.#items)
+            this._cleanupItem(item);
+        this.#onRelease();
+        this.emit('ended', reason);
+    }
+
+    async hangup() {
+        if (this.#ended)
+            return;
+        await this.#activeCall?.end();
+    }
+
+    async silent(value) {
+        if (this.#ended)
+            return this.#silenced;
+        const next = value === undefined ? !this.#silenced : !!value;
+        if (next === this.#silenced)
+            return this.#silenced;
+        this.#silenced = next;
+        const callId = this.#activeCall?.callId;
+        if (!callId)
+            return this.#silenced;
+        const current = this.#items[this.#index];
+        try {
+            if (next) {
+                await this.#coordinator.setMute(callId, true);
+                if (current?.kind === 'video' && !this.#videoDown) {
+                    await this.#coordinator.stopVideoMidCall(callId, { keepSource: true });
+                    this.#videoDown = true;
+                }
+                if (this._itemTimer) {
+                    clearTimeout(this._itemTimer);
+                    this._itemTimer = null;
+                }
+            }
+            else {
+                await this.#coordinator.setMute(callId, false);
+                if (current?.kind === 'video') {
+                    await this.#coordinator.startVideoMidCall(callId);
+                    this.#videoDown = false;
+                }
+
+            }
+            this.emit('silent', this.#silenced);
+        }
+        catch (err) {
+            this.#silenced = !next;
+            this.emit('error', new Error(`Failed to ${next ? 'silence' : 'resume'} call: ${err?.message || err}`));
+        }
+        return this.#silenced;
+    }
+    get isSilenced() {
+        return this.#silenced;
+    }
+
+    async end() {
+        return this.hangup();
+    }
+}
+
+class Voip {
+    #conn;
+    #client = null;
+    #clientForConn = null;
+    #calls = new Set();
+    #pending = 0;
+    #maxConcurrentCalls;
+    #ffprobePath;
+    #tmpDir;
+    #voipLogLevel;
+    constructor(conn, opts = {}) {
+        this.#conn = conn;
+        this.#ffprobePath = opts.ffprobePath || 'ffprobe';
+        this.#voipLogLevel = opts.voipLogLevel ?? 'warn';
+        this.#maxConcurrentCalls = opts.maxConcurrentCalls ?? 1;
+        if (!Number.isSafeInteger(this.#maxConcurrentCalls) || this.#maxConcurrentCalls < 1)
+            throw new Error('maxConcurrentCalls must be a positive integer.');
+        this.#tmpDir = opts.tmpDir;
+    }
+    #getClient() {
+        if (this.#client && this.#clientForConn === this.#conn)
+            return this.#client;
+        this.#client = new VoipClient({
+            existingSocket: this.#conn,
+            voipLogLevel: this.#voipLogLevel,
+            maxConcurrentCalls: this.#maxConcurrentCalls
+        });
+        this.#clientForConn = this.#conn;
+        return this.#client;
+    }
+    get calls() {
+        return [...this.#calls];
+    }
+    get maxConcurrentCalls() {
+        return this.#maxConcurrentCalls;
+    }
+
+    #assertCapacity() {
+        if (this.#calls.size + this.#pending >= this.#maxConcurrentCalls)
+            throw new Error(`Maximum concurrent calls reached (${this.#maxConcurrentCalls}), wait for a call to end.`);
+    }
+    async call(jid, media, resolution, options = {}) {
+        this.#assertCapacity();
+        const targetJid = String(jid || '').replace(/\D/g, '');
+        if (!targetJid)
+            throw new Error('Invalid phone number / jid.');
+        return this.#launch(targetJid, media, resolution, options, (client, first, videoConfig) => client.call(targetJid, {
+            audioSource: first.source,
+            isVideo: first.kind === 'video',
+            ...(first.kind === 'video' ? { videoSource: first.source } : {}),
+            durationMs: 0,
+            videoConfig,
+        }));
+    }
+    async accept(callId, media, resolution, options = {}) {
+        await this.listen();
+        this.#assertCapacity();
+        const info = this.coordinator.getCall(callId);
+        if (!info)
+            throw new Error(`Unknown call ${callId}.`);
+        if (!info.canAccept)
+            throw new Error(`Call ${callId} cannot be accepted right now.`);
+        const callIsVideo = info.mediaType === CallMediaType.Video;
+        return this.#launch(info.peerJid, media, resolution, { ...options, startVideoOnFirst: !callIsVideo }, (client, first) => client.answer(callId, {
+            audioSource: first.source,
+            videoSource: first.kind === 'video' ? first.source : undefined,
+            durationMs: 0,
+        }));
+    }
+    async reject(callId, reason) {
+        await this.listen();
+        return this.coordinator.rejectCall(callId, reason);
+    }
+    get incoming() {
+        return (this.coordinator?.getCalls() ?? []).filter((info) => info.direction === CallDirection.Incoming && info.isRinging);
+    }
+    onIncoming(listener) {
+        const coordinator = this.#requireCoordinator();
+        const wrapped = (info) => listener({
+            callId: info.callId,
+            jid: info.peerJid,
+            creator: info.callCreator,
+            isVideo: info.mediaType === CallMediaType.Video,
+            canAccept: info.canAccept,
+            info,
+        });
+        coordinator.on('call_incoming', wrapped);
+        return () => coordinator.off('call_incoming', wrapped);
+    }
+    async #launch(targetJid, media, resolution, options, begin) {
+        this.#pending++;
+        let reserved = true;
+        const releaseReservation = () => {
+            if (!reserved)
+                return;
+            reserved = false;
+            this.#pending--;
+        };
+        const items = [];
+        const cleanupItems = () => {
+            for (const item of items) {
+                if (item?.isTemp && fs.existsSync(item.source))
+                    fs.unlink(item.source, () => { });
+            }
+        };
+        try {
+            const rawItems = Array.isArray(media) ? media : [media ?? 'silence'];
+            for (const raw of rawItems) {
+                if (raw === 'silence' || raw == null) {
+                    items.push({ kind: 'audio', source: 'silence', isTemp: false });
+                    continue;
+                }
+                items.push(await normalizeItem(raw, this.#ffprobePath, this.#tmpDir));
+            }
+            const first = items[0];
+            const videoConfig = resolveVideoConfig(resolution, { width: first.sourceWidth, height: first.sourceHeight });
+            const client = this.#getClient();
+            await client.connect();
+            const safetyTimer = { handle: null };
+            const scheduleSafety = (ms) => {
+                if (safetyTimer.handle)
+                    clearTimeout(safetyTimer.handle);
+                safetyTimer.handle = setTimeout(() => {
+                    call.emit('error', new Error('Safety timeout — call never reached ended/error.'));
+                    this.#calls.delete(call);
+                }, ms);
+            };
+            const rescheduleSafetyForItem = (item) => {
+                const windowMs = item?.kind === 'video'
+                    ? 10 * 60_000
+                    : Math.max(item?.durationMs ?? 120_000, 45_000) + 60_000;
+                scheduleSafety(windowMs);
+            };
+            const call = new VoipCall(items, () => { this.#calls.delete(call); }, {
+                autoEndCall: options.autoEndCall,
+                loop: options.loop,
+                autoDowngrade: options.autoDowngrade,
+                startVideoOnFirst: options.startVideoOnFirst,
+                target: targetJid,
+                onItemAdvance: rescheduleSafetyForItem,
+            });
+            this.#calls.add(call);
+            releaseReservation();
+            scheduleSafety(105_000);
+            let activeCall;
+            try {
+                activeCall = await begin(client, first, videoConfig);
+            }
+            catch (err) {
+                clearTimeout(safetyTimer.handle);
+                call._finish('failed');
+                throw err;
+            }
+            activeCall.on('ended', () => clearTimeout(safetyTimer.handle));
+            activeCall.on('error', () => clearTimeout(safetyTimer.handle));
+            await call._attach(activeCall);
+            return call;
+        }
+        catch (err) {
+            cleanupItems();
+            throw err;
+        }
+        finally {
+            releaseReservation();
+        }
+    }
+
+    async callMany(targets, media, resolution, options = {}) {
+        const seen = new Set();
+        const list = [];
+        for (const target of Array.isArray(targets) ? targets : [targets]) {
+            const key = String(target ?? '').replace(/\D/g, '') || String(target ?? '');
+            if (seen.has(key))
+                continue;
+            seen.add(key);
+            list.push(target);
+        }
+        if (!list.length)
+            throw new Error('callMany needs at least one target.');
+        await this.listen();
+        const settled = await Promise.allSettled(list.map((jid) => this.call(jid, media, resolution, options)));
+        return settled.map((result, index) => result.status === 'fulfilled'
+            ? { jid: list[index], call: result.value }
+            : { jid: list[index], error: result.reason });
+    }
+
+    async listen() {
+        await this.#getClient().connect();
+        return this;
+    }
+    get coordinator() {
+        return this.#client?.coordinator ?? null;
+    }
+    on(event, listener) {
+        if (!this.coordinator)
+            throw new Error('Call listen() before subscribing to voip events.');
+        this.coordinator.on(event, listener);
+        return this;
+    }
+    off(event, listener) {
+        this.coordinator?.off(event, listener);
+        return this;
+    }
+    async acceptCall(callId) {
+        return this.#requireCoordinator().acceptCall(callId);
+    }
+    async rejectCall(callId, reason) {
+        return this.#requireCoordinator().rejectCall(callId, reason);
+    }
+    async hangup(callId) {
+        return this.#requireCoordinator().endCall(callId);
+    }
+    #requireCoordinator() {
+        if (!this.coordinator)
+            throw new Error('Call listen() first.');
+        return this.coordinator;
+    }
+    async end(force = false) {
+        if (force) {
+            this.#calls.clear();
+            return;
+        }
+        await Promise.all([...this.#calls].map((call) => call.hangup()));
+    }
+}
+
+export {
+    Voip,
+    VoipCall,
+    VoipClient,
+    ActiveCall,
+    WaVoipCoordinator,
+    RESOLUTION_PRESETS
 };
-export default VoipClient;
+export * from './types.js';
+
+export function makeVoipClient(socket, options = {}) {
+    return new VoipClient({ existingSocket: socket, ...options });
+}
+
+export default Voip;

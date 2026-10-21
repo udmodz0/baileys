@@ -1,7 +1,8 @@
 import NodeCache from '@cacheable/node-cache'
 import { Boom } from '@hapi/boom'
-import crypto from 'crypto'
+import crypto, { randomBytes } from 'crypto'
 import { proto } from '../../WAProto/index.js'
+import { AssociationType } from '../Types/Message.js'
 import { BIZ_BOT_SUPPORT_PAYLOAD, DEFAULT_CACHE_TTLS, WA_DEFAULT_EPHEMERAL } from '../Defaults/index.js'
 import type {
 	AnyMessageContent,
@@ -28,6 +29,8 @@ import {
 	generateMessageIDV2,
 	generateParticipantHashV2,
 	generateWAMessage,
+	generateWAMessageFromContent,
+	hasValidAlbumMedia,
 	getStatusCodeForMediaRetry,
 	getUrlFromDirectPath,
 	getWAUploadToServer,
@@ -80,11 +83,14 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		linkPreviewImageThumbnailWidth,
 		generateHighQualityLinkPreview,
 		options: httpRequestOptions,
-		patchMessageBeforeSending,
 		cachedGroupMetadata,
 		enableRecentMessageCache,
 		maxMsgRetryCount
 	} = config
+
+	let currentPatchMessageBeforeSending = config.patchMessageBeforeSending
+	const patchMessageBeforeSending = (message: proto.IMessage, jids?: string[]) =>
+		currentPatchMessageBeforeSending(message, jids!)
 	const sock = makeNewsletterSocket(config)
 	const {
 		ev,
@@ -648,7 +654,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		}
 
 		await authState.keys.transaction(async () => {
-			const mediaType = getMediaType(message)
+			const innerMessage = normalizeMessageContent(message)
+			const mediaType = getMediaType(innerMessage || message)
 			if (mediaType) {
 				extraAttrs['mediatype'] = mediaType
 			}
@@ -669,7 +676,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					attrs: {
 						to: jid,
 						id: msgId,
-						type: getMessageType(message),
+						type: getMessageType(innerMessage || message),
 						...(additionalAttributes || {})
 					},
 					content: binaryNodeContent
@@ -679,8 +686,39 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				return
 			}
 
-			if (normalizeMessageContent(message)?.pinInChatMessage || normalizeMessageContent(message)?.reactionMessage) {
+			// Add meta node for certain message types
+			const isNeedMetaAttrs = innerMessage?.pinInChatMessage || (innerMessage as any)?.keepInChatMessage || innerMessage?.reactionMessage
+			const isGroupStatus = (message as any)?.groupStatusMessage || (message as any)?.groupStatusMessageV2
+			const isPollUpdate = innerMessage?.pollUpdateMessage
+			if (isNeedMetaAttrs || isGroupStatus || isPollUpdate) {
+				const metaAttrs: Record<string, string> = {}
+				if (isNeedMetaAttrs) {
+					metaAttrs['content_type'] = 'add_on'
+				}
+				if (isPollUpdate && !isGroupStatus) {
+					metaAttrs['polltype'] = 'vote'
+				}
+				if (isGroupStatus) {
+					metaAttrs['is_group_status'] = 'true'
+				}
+				binaryNodeContent.push({
+					tag: 'meta',
+					attrs: metaAttrs,
+					content: undefined
+				})
+			}
+
+			if (
+				isNeedMetaAttrs ||
+				innerMessage?.protocolMessage?.memberLabel ||
+				innerMessage?.protocolMessage?.editedMessage ||
+				innerMessage?.protocolMessage?.mediaNotifyMessage
+			) {
 				extraAttrs['decrypt-fail'] = 'hide'
+			}
+
+			if (innerMessage?.interactiveResponseMessage?.nativeFlowResponseMessage) {
+				extraAttrs['native_flow_name'] = innerMessage.interactiveResponseMessage.nativeFlowResponseMessage.name!
 			}
 
 			if (isGroupOrStatus && !isRetryResend) {
@@ -728,63 +766,113 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					}
 				}
 
-				const patched = await patchMessageBeforeSending(message)
+				const patched = await patchMessageBeforeSending(message, isGroup ? devices.map(d => d.jid) : undefined)
 				if (Array.isArray(patched)) {
-					throw new Boom('Per-jid patching is not supported in groups')
-				}
+					// Per-jid patching: hybrid skmsg + per-recipient pkmsg
+					logger.debug({ jid, devices: devices.length }, 'per-jid group patch: skmsg+pkmsg hybrid')
 
-				const bytes = encodeWAMessage(patched)
-				reportingMessage = patched
-				const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
-				const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
-
-				const { ciphertext, senderKeyDistributionMessage } = await signalRepository.encryptGroupMessage({
-					group: destinationJid,
-					data: bytes,
-					meId: groupSenderIdentity
-				})
-
-				const senderKeyRecipients: string[] = []
-				for (const device of devices) {
-					const deviceJid = device.jid
-					const hasKey = !!senderKeyMap[deviceJid]
-					if (
-						(!hasKey || !!participant) &&
-						!isHostedLidUser(deviceJid) &&
-						!isHostedPnUser(deviceJid) &&
-						device.device !== 99
-					) {
-						senderKeyRecipients.push(deviceJid)
-						senderKeyMap[deviceJid] = true
+					const userMsgMap = new Map<string, proto.IMessage>()
+					let fallbackPatchedMsg: proto.IMessage = message
+					for (const { recipientJid, message: msg } of patched as any[]) {
+						if (!msg) continue
+						const decoded = jidDecode(recipientJid)
+						if (decoded) userMsgMap.set(decoded.user, msg)
+						else fallbackPatchedMsg = msg
 					}
-				}
+					if (!userMsgMap.size) fallbackPatchedMsg = (patched as any[]).find(p => p.message)?.message || message
 
-				if (senderKeyRecipients.length) {
-					logger.debug({ senderKeyJids: senderKeyRecipients }, 'sending new sender key')
+					const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
+					const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
+					const { ciphertext, senderKeyDistributionMessage } = await signalRepository.encryptGroupMessage({
+						group: destinationJid,
+						data: encodeWAMessage(fallbackPatchedMsg),
+						meId: groupSenderIdentity
+					})
+					reportingMessage = fallbackPatchedMsg
 
-					const senderKeyMsg: proto.IMessage = {
-						senderKeyDistributionMessage: {
-							axolotlSenderKeyDistributionMessage: senderKeyDistributionMessage,
-							groupId: destinationJid
+					const senderKeyRecipients: string[] = []
+					for (const device of devices) {
+						const deviceJid = device.jid
+						if ((!senderKeyMap[deviceJid] || !!participant) &&
+							!isHostedLidUser(deviceJid) && !isHostedPnUser(deviceJid) && device.device !== 99) {
+							senderKeyRecipients.push(deviceJid)
+							senderKeyMap[deviceJid] = true
+						}
+					}
+					if (senderKeyRecipients.length) {
+						const senderKeyMsg: proto.IMessage = { senderKeyDistributionMessage: { axolotlSenderKeyDistributionMessage: senderKeyDistributionMessage, groupId: destinationJid } }
+						await assertSessions(senderKeyRecipients)
+						const r = await createParticipantNodes(senderKeyRecipients, senderKeyMsg, extraAttrs)
+						shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || r.shouldIncludeDeviceIdentity
+						participants.push(...r.nodes)
+					}
+					binaryNodeContent.push({ tag: 'enc', attrs: { v: '2', type: 'skmsg', ...extraAttrs }, content: ciphertext })
+					await authState.keys.set({ 'sender-key-memory': { [jid]: senderKeyMap } })
+
+					// Send per-recipient pkmsg for devices with custom patched messages
+					const customDevices = devices
+						.map(d => { const dec = jidDecode(d.jid); return dec && userMsgMap.has(dec.user) ? { recipientJid: d.jid, message: userMsgMap.get(dec.user)! } : null })
+						.filter(Boolean) as { recipientJid: string; message: proto.IMessage }[]
+					if (customDevices.length) {
+						await assertSessions(customDevices.map(d => d.recipientJid))
+						const r = await createParticipantNodes(customDevices.map(d => d.recipientJid), message, extraAttrs)
+						shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || r.shouldIncludeDeviceIdentity
+						participants.push(...r.nodes)
+					}
+				} else {
+					const bytes = encodeWAMessage(patched)
+					reportingMessage = patched
+					const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
+					const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
+
+					const { ciphertext, senderKeyDistributionMessage } = await signalRepository.encryptGroupMessage({
+						group: destinationJid,
+						data: bytes,
+						meId: groupSenderIdentity
+					})
+
+					const senderKeyRecipients: string[] = []
+					for (const device of devices) {
+						const deviceJid = device.jid
+						const hasKey = !!senderKeyMap[deviceJid]
+						if (
+							(!hasKey || !!participant) &&
+							!isHostedLidUser(deviceJid) &&
+							!isHostedPnUser(deviceJid) &&
+							device.device !== 99
+						) {
+							senderKeyRecipients.push(deviceJid)
+							senderKeyMap[deviceJid] = true
 						}
 					}
 
-					const senderKeySessionTargets = senderKeyRecipients
-					await assertSessions(senderKeySessionTargets)
+					if (senderKeyRecipients.length) {
+						logger.debug({ senderKeyJids: senderKeyRecipients }, 'sending new sender key')
 
-					const result = await createParticipantNodes(senderKeyRecipients, senderKeyMsg, extraAttrs)
-					shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.shouldIncludeDeviceIdentity
+						const senderKeyMsg: proto.IMessage = {
+							senderKeyDistributionMessage: {
+								axolotlSenderKeyDistributionMessage: senderKeyDistributionMessage,
+								groupId: destinationJid
+							}
+						}
 
-					participants.push(...result.nodes)
+						const senderKeySessionTargets = senderKeyRecipients
+						await assertSessions(senderKeySessionTargets)
+
+						const result = await createParticipantNodes(senderKeyRecipients, senderKeyMsg, extraAttrs)
+						shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.shouldIncludeDeviceIdentity
+
+						participants.push(...result.nodes)
+					}
+
+					binaryNodeContent.push({
+						tag: 'enc',
+						attrs: { v: '2', type: 'skmsg', ...extraAttrs },
+						content: ciphertext
+					})
+
+					await authState.keys.set({ 'sender-key-memory': { [jid]: senderKeyMap } })
 				}
-
-				binaryNodeContent.push({
-					tag: 'enc',
-					attrs: { v: '2', type: 'skmsg', ...extraAttrs },
-					content: ciphertext
-				})
-
-				await authState.keys.set({ 'sender-key-memory': { [jid]: senderKeyMap } })
 			} else {
 				let ownId = meId
 				if (isLid && meLid) {
@@ -962,7 +1050,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				attrs: {
 					id: msgId,
 					to: destinationJid,
-					type: getMessageType(message),
+					type: getMessageType(innerMessage || message),
 					...(additionalAttributes || {})
 				},
 				content: binaryNodeContent
@@ -1052,8 +1140,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				alreadyHasBizNode = !addBizAttributes && additionalNodes.some(node => node.tag === 'biz')
 			}
 
-			if ((!alreadyHasBizNode && shouldIncludeBizBinaryNode(message)) || addBizAttributes) {
-				const bizNode = getBizBinaryNode(message)
+			const bizContent = innerMessage || message
+			if ((!alreadyHasBizNode && shouldIncludeBizBinaryNode(bizContent)) || addBizAttributes) {
+				const bizNode = getBizBinaryNode(bizContent)
 				;(stanza.content as BinaryNode[]).push(bizNode)
 			}
 
@@ -1061,7 +1150,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 			await sendNode(stanza)
 
-			const isProtocolMsg = !!normalizeMessageContent(message)?.protocolMessage
+			const isProtocolMsg = !!innerMessage?.protocolMessage
 			const isBotOrPSA = destinationJid === PSA_WID || isJidBot(destinationJid) || isJidMetaAI(destinationJid)
 			if (
 				is1on1Send &&
@@ -1193,6 +1282,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			return 'lottie_sticker'
 		} else if (innerMsg.groupInviteMessage) {
 			return 'url'
+		} else if (innerMsg.albumMessage) {
+			return 'collection'
 		}
 
 		return ''
@@ -1338,6 +1429,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		getUSyncDevices,
 		messageRetryManager,
 		updateMemberLabel,
+		getPatchMessageBeforeSending: () => currentPatchMessageBeforeSending,
+		setPatchMessageBeforeSending: (fn: typeof currentPatchMessageBeforeSending) => { currentPatchMessageBeforeSending = fn },
 		sendHTML,
 		updateMediaMessage: async (message: WAMessage) => {
 			const content = assertMediaContent(message.message)
@@ -1386,26 +1479,111 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 			return message
 		},
-		sendMessage: async (jid: string, content: AnyMessageContent, options: MiscMessageGenerationOptions = {}) => {
+		sendMessage: async (jid: string | string[], content: AnyMessageContent, options: MiscMessageGenerationOptions = {}) => {
 			const userJid = authState.creds.me!.id
+
+			// Array-jid: broadcast status to multiple JIDs (groups + contacts)
+			if (Array.isArray(jid)) {
+				const { delayMs = 1500 } = options as any
+				const allUsers = new Set<string>()
+				const fullMsg = await generateWAMessage('status@broadcast', content as AnyMessageContent, {
+					logger,
+					userJid,
+					upload: waUploadToServer,
+					mediaCache: config.mediaCache,
+					options: config.options,
+					messageId: generateMessageIDV2(userJid),
+					...options
+				})
+				for (const id of jid) {
+					if (isJidGroup(id)) {
+						try {
+							const groupData = (cachedGroupMetadata ? await cachedGroupMetadata(id) : null) || await groupMetadata(id)
+							for (const participant of groupData.participants) {
+								if (allUsers.has(participant.id)) continue
+								allUsers.add(participant.id)
+							}
+						} catch (error) {
+							logger.error(`Error getting metadata group from ${id}: ${error}`)
+						}
+					} else if (!allUsers.has(id)) {
+						allUsers.add(id)
+					}
+				}
+				await relayMessage('status@broadcast', fullMsg.message!, {
+					messageId: fullMsg.key.id!,
+					statusJidList: Array.from(allUsers),
+					additionalNodes: [
+						{
+							tag: 'meta',
+							attrs: {},
+							content: [
+								{
+									tag: 'mentioned_users',
+									attrs: {},
+									content: jid.map(id => ({ tag: 'to', attrs: { jid: id }, content: undefined }))
+								}
+							]
+						}
+					]
+				})
+				if (config.emitOwnEvents) {
+					process.nextTick(async () => {
+						await messageMutex.mutex(() => upsertMessage(fullMsg, 'append'))
+					})
+				}
+				for (const id of jid) {
+					const isGroup = isJidGroup(id)
+					const sendType = isGroup ? 'groupStatusMentionMessage' : 'statusMentionMessage'
+					const mentionMsg = generateWAMessageFromContent(id, {
+						messageContextInfo: {
+							messageSecret: randomBytes(32)
+						},
+						[sendType]: {
+							message: {
+								protocolMessage: {
+									key: fullMsg.key,
+									type: 25
+								}
+							}
+						}
+					} as any, { userJid })
+					await relayMessage(id, mentionMsg.message!, {
+						additionalNodes: [
+							{
+								tag: 'meta',
+								attrs: isGroup ? { is_group_status_mention: 'true' } : { is_status_mention: 'true' },
+								content: undefined
+							}
+						]
+					})
+					if (config.emitOwnEvents) {
+						process.nextTick(async () => {
+							await messageMutex.mutex(() => upsertMessage(mentionMsg, 'append'))
+						})
+					}
+					await new Promise(r => setTimeout(r, delayMs))
+				}
+				return fullMsg
+			}
 
 			// Direct sendHTML routing when { html: "..." } is passed to sendMessage
 			if (typeof content === 'object' && content && 'html' in content && typeof (content as any).html === 'string') {
-				return await sendHTML(jid, (content as any).html, {
+				return await sendHTML(jid as string, (content as any).html, {
 					title: (content as any).title,
 					trustedSources: (content as any).trustedSources,
 					quoted: options.quoted
 				})
 			}
 
-			if (isJidGroup(jid) && typeof content === 'object' && content) {
+			if (isJidGroup(jid as string) && typeof content === 'object' && content) {
 				if (
 					('mentionAll' in content && content.mentionAll) ||
 					(Array.isArray((content as any).mentions) && (content as any).mentions.includes('@all')) ||
 					options.mentionAll
 				) {
 					try {
-						const metadata = await groupMetadata(jid)
+						const metadata = await groupMetadata(jid as string)
 						;(content as any).mentions = metadata.participants.map(p => p.id)
 					} catch (err) {
 						logger.warn({ err, jid }, 'failed to fetch group metadata for mentionAll')
@@ -1417,7 +1595,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				typeof content === 'object' &&
 				'disappearingMessagesInChat' in content &&
 				typeof content['disappearingMessagesInChat'] !== 'undefined' &&
-				isJidGroup(jid)
+				isJidGroup(jid as string)
 			) {
 				const { disappearingMessagesInChat } = content
 				const value =
@@ -1426,9 +1604,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 							? WA_DEFAULT_EPHEMERAL
 							: 0
 						: disappearingMessagesInChat
-				await groupToggleEphemeral(jid, value)
+				await groupToggleEphemeral(jid as string, value)
 			} else {
-				const fullMsg = await generateWAMessage(jid, content, {
+				const fullMsg = await generateWAMessage(jid as string, content, {
 					logger,
 					userJid,
 					getUrlInfo: text =>
@@ -1449,11 +1627,12 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					messageId: generateMessageIDV2(sock.user?.id),
 					...options
 				})
-				const isNewsletter = isJidNewsletter(jid)
+				const isNewsletter = isJidNewsletter(jid as string)
 				const isEventMsg = 'event' in content && !!content.event
 				const isDeleteMsg = 'delete' in content && !!content.delete
 				const isEditMsg = 'edit' in content && !!content.edit
 				const isPinMsg = 'pin' in content && !!content.pin
+				const isKeepMsg = 'keep' in content && !!(content as any).keep
 				const isPollMessage = 'poll' in content && !!content.poll
 				const isQuizMsg = 'poll' in content && !!(content.poll as any).pollType
 				const isAiMsg = 'ai' in content && !!(content as any).ai
@@ -1461,8 +1640,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				const additionalAttributes = (options as any).additionalAttributes || {}
 				const additionalNodes = (options as any).additionalNodes || []
 
-				if (isDeleteMsg) {
-					if (isJidGroup(content.delete?.remoteJid as string) && !content.delete?.fromMe) {
+				if (isDeleteMsg || isKeepMsg) {
+					const deleteKey = (content as any).delete
+					if (isJidGroup(deleteKey?.remoteJid as string) && !deleteKey?.fromMe) {
 						additionalAttributes.edit = '8'
 					} else {
 						additionalAttributes.edit = '7'
@@ -1490,7 +1670,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 						}
 					} as BinaryNode)
 				} else if (isAiMsg) {
-					if (!(isPnUser(jid) || isLidUser(jid))) {
+					if (!(isPnUser(jid as string) || isLidUser(jid as string))) {
 						throw new Boom('AI icon on message are only allowed in private chat', { statusCode: 400 })
 					}
 					if ('messageContextInfo' in fullMsg.message! && !!fullMsg.message.messageContextInfo) {
@@ -1505,7 +1685,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					delete (content as any).ai
 				}
 
-				await relayMessage(jid, fullMsg.message!, {
+				await relayMessage(jid as string, fullMsg.message!, {
 					messageId: fullMsg.key.id!,
 					useCachedGroupMetadata: options.useCachedGroupMetadata,
 					additionalAttributes,
@@ -1513,10 +1693,80 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					additionalNodes,
 					addBizAttributes: isNeedBizAttrs
 				})
+
+				// Mark edited/deleted messages in retry manager
+				if (messageRetryManager && (isDeleteMsg || isEditMsg)) {
+					const targetKey = isDeleteMsg ? (content as any).delete : (content as any).edit
+					if (targetKey?.id) {
+						messageRetryManager.markRetrySuccess(targetKey.id)
+					}
+				}
+
 				if (config.emitOwnEvents) {
 					process.nextTick(async () => {
 						await messageMutex.mutex(() => upsertMessage(fullMsg, 'append'))
 					})
+				}
+
+				// aiRich: send a follow-up edit to provide rich media resolution
+				if ('aiRich' in content && (content as any).aiRich && (options as any).bypassDownload !== false
+					&& fullMsg.key?.id && fullMsg.message?.botForwardedMessage?.message?.richResponseMessage?.unifiedResponse) {
+					try {
+						const AIRichBuilder = (await import('../Utils/rich-message-utils.js')).prepareRichResponseMessage
+						const edit = (AIRichBuilder as any).buildEdit?.(jid, fullMsg.key, fullMsg.message)
+						if (edit) {
+							await relayMessage(jid as string, edit, {
+								messageId: generateMessageIDV2(userJid),
+								additionalAttributes: { edit: '1' },
+								additionalNodes: (options as any).additionalNodes,
+								useCachedGroupMetadata: options.useCachedGroupMetadata,
+								statusJidList: options.statusJidList
+							})
+						}
+					} catch (error: any) {
+						error.relayedKey = fullMsg.key
+						throw error
+					}
+				}
+
+				// Album send: relay each album item with parent key association
+				if ('album' in content && Array.isArray((content as any).album)) {
+					const { delayMs = 1500 } = options as any
+					for (const albumMedia of (content as any).album) {
+						const albumMsg = await generateWAMessage(jid as string, albumMedia, {
+							logger,
+							userJid,
+							upload: waUploadToServer,
+							mediaCache: config.mediaCache,
+							options: config.options,
+							...options,
+							messageId: generateMessageIDV2(userJid)
+						})
+						if (!hasValidAlbumMedia(normalizeMessageContent(albumMsg.message))) {
+							throw new Boom('Invalid message type for album', { statusCode: 400 })
+						}
+						if (albumMsg.message) {
+							albumMsg.message.messageContextInfo ||= {}
+							albumMsg.message.messageContextInfo!.messageAssociation = {
+								parentMessageKey: fullMsg.key,
+								associationType: AssociationType.MEDIA_ALBUM as any
+							}
+						}
+						await relayMessage(jid as string, albumMsg.message!, {
+							messageId: albumMsg.key.id!,
+							useCachedGroupMetadata: options.useCachedGroupMetadata,
+							addBizAttributes: isNeedBizAttrs,
+							statusJidList: options.statusJidList,
+							additionalAttributes,
+							additionalNodes
+						})
+						if (config.emitOwnEvents) {
+							process.nextTick(async () => {
+								await messageMutex.mutex(() => upsertMessage(albumMsg, 'append'))
+							})
+						}
+						await new Promise(r => setTimeout(r, delayMs))
+					}
 				}
 
 				return fullMsg

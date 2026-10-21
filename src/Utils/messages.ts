@@ -1,5 +1,5 @@
 import { Boom } from '@hapi/boom'
-import { randomBytes } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
 import { type Transform } from 'stream'
 import { zip } from 'fflate'
@@ -716,6 +716,147 @@ async function prepareStickerPackMessage(message: any, options: MessageContentGe
 	return WAProto.Message.StickerPackMessage.fromObject(obj)
 }
 
+// Text inside a bloksWidget uses a system font without color-emoji glyphs, so icons
+// default to plain ASCII. `style: 'symbol'` uses simple unicode symbols instead.
+const WIDGET_ICON_ASCII: Record<string, string> = {
+	accountCircle: '[user]', add: '[+]', arrowBack: '[<]', arrowForward: '[>]', attachFile: '[attach]',
+	calendarToday: '[date]', call: '[call]', camera: '[camera]', check: '[ok]', close: '[x]', delete: '[delete]',
+	download: '[download]', edit: '[edit]', event: '[event]', error: '[!]', fastForward: '[>>]', favorite: '[fav]',
+	favoriteOff: '[fav]', folder: '[folder]', help: '[?]', home: '[home]', info: '[i]', locationOn: '[location]',
+	lock: '[lock]', lockOpen: '[unlock]', mail: '[mail]', menu: '[menu]', moreVert: '[more]', moreHoriz: '[more]',
+	notificationsOff: '[muted]', notifications: '[alert]', pause: '[pause]', payment: '[pay]', person: '[user]',
+	phone: '[phone]', photo: '[photo]', play: '[play]', print: '[print]', refresh: '[refresh]', rewind: '[<<]',
+	search: '[search]', send: '[send]', settings: '[settings]', share: '[share]', shoppingCart: '[cart]',
+	skipNext: '[next]', skipPrevious: '[prev]', star: '[star]', starHalf: '[star]', starOff: '[star]',
+	stop: '[stop]', upload: '[upload]', visibility: '[show]', visibilityOff: '[hide]', volumeDown: '[vol-]',
+	volumeMute: '[mute]', volumeOff: '[mute]', volumeUp: '[vol+]', warning: '[!]'
+}
+
+const WIDGET_ICON_SYMBOL: Record<string, string> = {
+	accountCircle: '☺', add: '+', arrowBack: '<', arrowForward: '>', attachFile: '@',
+	calendarToday: '#', call: '☎', camera: '◉', check: '✓', close: '✕', delete: '✕',
+	download: '↓', edit: '✎', event: '#', error: '!', fastForward: '»', favorite: '♥',
+	favoriteOff: '♡', folder: '▤', help: '?', home: '⌂', info: 'i', locationOn: '⚑',
+	lock: '⚿', lockOpen: '⚿', mail: '✉', menu: '≡', moreVert: '⋮', moreHoriz: '…',
+	notificationsOff: '⌇', notifications: '☏', pause: '‖', payment: '$', person: '☺',
+	phone: '☎', photo: '▨', play: '▶', print: '⎙', refresh: '↻', rewind: '«',
+	search: '⚲', send: '➤', settings: '⚙', share: '⤴', shoppingCart: '⛁',
+	skipNext: '»', skipPrevious: '«', star: '★', starHalf: '★', starOff: '☆',
+	stop: '■', upload: '↑', visibility: '◉', visibilityOff: '◎', volumeDown: '◑',
+	volumeMute: '◌', volumeOff: '◌', volumeUp: '◕', warning: '!'
+}
+
+const buildWidgetItem = (item: any = {}, id: string, components: any[]): string | null => {
+	if (item.image) {
+		components.push({ id, component: 'Image', url: item.image, variant: item.variant || 'header', fit: item.fit || 'cover', ...(item.description ? { description: String(item.description) } : {}) })
+	} else if (item.text) {
+		components.push({ id, component: 'Text', text: String(item.text), variant: item.variant || 'body' })
+	} else if (item.icon || item.name) {
+		const iconName = item.icon || item.name
+		if (item.native) {
+			components.push({ id, component: 'Icon', name: iconName })
+		} else {
+			const map = item.style === 'symbol' ? WIDGET_ICON_SYMBOL : WIDGET_ICON_ASCII
+			components.push({ id, component: 'Text', text: map[iconName] || (item.style === 'symbol' ? '•' : `[${iconName}]`), variant: item.variant || 'body' })
+		}
+	} else if (item.video) {
+		components.push({ id, component: 'Video', url: item.video })
+	} else if (item.audio) {
+		components.push({ id, component: 'AudioPlayer', url: item.audio, ...(item.description ? { description: String(item.description) } : {}) })
+	} else if (item.divider) {
+		components.push({ id, component: 'Divider', axis: typeof item.divider === 'string' ? item.divider : 'horizontal' })
+	} else if (item.button) {
+		const textId = `${id}_text`
+		components.push(
+			{ id, component: 'Button', child: textId, variant: item.variant || 'primary', action: { call: 'openUrl', args: { url: String(item.url || '') } } },
+			{ id: textId, component: 'Text', text: String(item.button), variant: 'body' }
+		)
+	} else if (item.input) {
+		components.push({
+			id, component: 'TextField',
+			label: String(item.label || item.input),
+			...(item.value !== undefined ? { value: String(item.value) } : {}),
+			variant: item.variant || 'shortText',
+			...(item.validationRegexp ? { validationRegexp: item.validationRegexp } : {})
+		})
+	} else if (item.checkbox) {
+		components.push({ id, component: 'CheckBox', label: String(item.checkbox), value: !!item.value })
+	} else if (item.choice) {
+		components.push({
+			id, component: 'ChoicePicker',
+			...(item.label ? { label: String(item.label) } : {}),
+			options: item.choice.map((o: any) => (typeof o === 'string' ? { label: o, value: o } : { label: String(o.label), value: String(o.value) })),
+			value: item.value ? (Array.isArray(item.value) ? item.value.map(String) : [String(item.value)]) : [],
+			variant: item.variant || 'mutuallyExclusive',
+			...(item.displayStyle ? { displayStyle: item.displayStyle } : {}),
+			...(item.filterable !== undefined ? { filterable: !!item.filterable } : {})
+		})
+	} else if (item.slider !== undefined) {
+		components.push({ id, component: 'Slider', ...(item.label ? { label: String(item.label) } : {}), min: item.min ?? 0, max: item.slider, value: item.value ?? item.min ?? 0 })
+	} else if (item.datetime) {
+		components.push({
+			id, component: 'DateTimeInput',
+			value: item.value !== undefined ? String(item.value) : '',
+			enableDate: item.enableDate !== undefined ? !!item.enableDate : true,
+			enableTime: !!item.enableTime,
+			...(item.min ? { min: String(item.min) } : {}),
+			...(item.max ? { max: String(item.max) } : {}),
+			...(item.label ? { label: String(item.label) } : {})
+		})
+	} else if (item.row) {
+		const children = item.row.map((sub: any, j: number) => buildWidgetItem(sub, `${id}_${j}`, components)).filter(Boolean)
+		components.push({ id, component: 'Row', children, justify: item.justify || 'start', align: item.align || 'stretch' })
+	} else if (item.column) {
+		const children = item.column.map((sub: any, j: number) => buildWidgetItem(sub, `${id}_${j}`, components)).filter(Boolean)
+		components.push({ id, component: 'Column', children, justify: item.justify || 'start', align: item.align || 'stretch' })
+	} else if (item.list) {
+		const children = item.list.map((sub: any, j: number) => buildWidgetItem(sub, `${id}_${j}`, components)).filter(Boolean)
+		components.push({ id, component: 'List', children, direction: item.direction || 'vertical', align: item.align || 'stretch' })
+	} else {
+		return null
+	}
+	return id
+}
+
+const widgetItemFallback = (item: any = {}): string => {
+	if (item.image) return '[image]'
+	if (item.text) return String(item.text)
+	if (item.icon || item.name) return WIDGET_ICON_ASCII[item.icon || item.name] || `[${item.icon || item.name}]`
+	if (item.video) return '[video]'
+	if (item.audio) return '[audio]'
+	if (item.button) return `${item.button}: ${item.url || ''}`
+	if (item.input) return `${item.label || item.input}: ${item.value ?? ''}`
+	if (item.checkbox) return `[ ] ${item.checkbox}`
+	if (item.choice) return `${item.label || ''} ${(Array.isArray(item.value) ? item.value : [item.value]).filter(Boolean).join(', ')}`.trim()
+	if (item.slider !== undefined) return `${item.label || 'slider'}: ${item.value ?? item.min ?? 0}/${item.slider}`
+	if (item.datetime) return `${item.label || 'date'}: ${item.value || ''}`
+	if (item.row) return item.row.map(widgetItemFallback).filter(Boolean).join(' | ')
+	if (item.column || item.list) return (item.column || item.list).map(widgetItemFallback).filter(Boolean).join('\n')
+	return ''
+}
+
+export const prepareBloksWidget = (widget: any = {}) => {
+	const { align = 'center', items = [], fallback } = widget
+	const uuid = randomUUID()
+	const components: any[] = []
+	const children = items.map((item: any, i: number) => buildWidgetItem(item, `item_${i}`, components)).filter(Boolean)
+	components.unshift({ id: 'root', component: 'Column', justify: 'center', align, children })
+	const data = JSON.stringify({
+		version: 'v0.9',
+		createSurface: {
+			surfaceId: uuid,
+			catalogId: 'https://a2ui.org/specification/v0_9/catalogs/basic/catalog.json',
+			components
+		}
+	})
+	return {
+		uuid,
+		data,
+		type: 'im_a2ui',
+		fallback: fallback || items.map(widgetItemFallback).filter(Boolean).join('\n') || 'Cannot load widget'
+	}
+}
+
 function prepareNativeFlowButtons(message: any) {
 	const buttons = message.nativeFlow
 	const isButtonsFieldArray = Array.isArray(buttons)
@@ -1296,22 +1437,23 @@ export const generateWAMessageContent = async (
 		if (hasOptProp(msg, 'text')) {
 			interactiveMessage.body = { text: msg.text }
 		} else {
-			if (hasOptProp(msg, 'caption')) {
-				const isValidHeader = hasValidInteractiveHeader(m)
-				if (!isValidHeader) {
+			const isValidHeader = hasValidInteractiveHeader(m)
+			if (!isValidHeader) {
+				if (hasOptProp(msg, 'caption')) {
 					throw new Boom('Invalid media type for interactive message header', { statusCode: 400 })
 				}
-				interactiveMessage.header = {
-					title: msg.title || '',
-					subtitle: msg.subtitle || '',
-					hasMediaAttachment: isValidHeader
-				}
-				interactiveMessage.body = { text: msg.caption }
+				throw new Boom('nativeFlow needs `text`, or a media (image/video/document/location/product) with an optional `caption`', { statusCode: 400 })
 			}
+			interactiveMessage.header = {
+				title: msg.title || '',
+				subtitle: msg.subtitle || '',
+				hasMediaAttachment: true
+			}
+			Object.assign(interactiveMessage.header, m)
+			interactiveMessage.body = { text: hasOptProp(msg, 'caption') ? msg.caption : '' }
 			if (hasOptProp(msg, 'thumbnail') && !!msg.thumbnail) {
 				(interactiveMessage as any).jpegThumbnail = msg.thumbnail
 			}
-			Object.assign(interactiveMessage.header!, m)
 		}
 
 		if (hasOptProp(msg, 'audioFooter')) {
@@ -1323,6 +1465,9 @@ export const generateWAMessageContent = async (
 		} else if (hasOptProp(msg, 'footer')) {
 			interactiveMessage.footer = { text: msg.footer }
 		}
+		if (hasProp(msg, 'widget')) {
+			(interactiveMessage as any).bloksWidget = prepareBloksWidget(msg.widget)
+		}
 		m = { interactiveMessage }
 	} else if (hasProp(msg, 'cards')) {
 		const interactiveMessage: proto.Message.IInteractiveMessage = {
@@ -1332,30 +1477,35 @@ export const generateWAMessageContent = async (
 					if (hasProp(card, 'product')) {
 						carouselHeader.productMessage = await prepareProductMessage(card, options)
 					} else {
-						carouselHeader = await prepareWAMessageMedia(card, options).catch(() => ({}))
+						try {
+							carouselHeader = await prepareWAMessageMedia(card, options)
+						} catch (err) {
+							if (card.image || card.video) throw err
+							carouselHeader = {}
+						}
 					}
 					const isValidHeader = hasValidCarouselHeader(carouselHeader)
 					if (!isValidHeader) {
 						throw new Boom('Invalid media type for carousel card', { statusCode: 400 })
 					}
 					const carouselCard: proto.Message.IInteractiveMessage = {
-						nativeFlowMessage: prepareNativeFlowButtons(card.nativeFlow ? card : [])
+						nativeFlowMessage: prepareNativeFlowButtons(card.nativeFlow ? card : { nativeFlow: [] })
 					}
+					carouselCard.header = {
+						title: card.title || '',
+						subtitle: card.subtitle || '',
+						hasMediaAttachment: true
+					}
+					Object.assign(carouselCard.header, carouselHeader)
 					if (hasOptProp(card, 'text')) {
 						carouselCard.body = { text: card.text }
 					} else {
 						if (hasOptProp(card, 'caption')) {
-							carouselCard.header = {
-								title: card.title || '',
-								subtitle: card.subtitle || '',
-								hasMediaAttachment: isValidHeader
-							}
 							carouselCard.body = { text: card.caption }
 						}
 						if (hasOptProp(card, 'thumbnail') && !!card.thumbnail) {
 							(carouselCard as any).jpegThumbnail = card.thumbnail
 						}
-						Object.assign(carouselCard.header!, carouselHeader)
 					}
 					if (hasOptProp(card, 'audioFooter')) {
 						const { audioMessage } = await prepareWAMessageMedia({ audio: card.audioFooter }, options)
@@ -1966,15 +2116,11 @@ export const assertMediaContent = (content: proto.IMessage | null | undefined) =
 
 export const shouldIncludeBizBinaryNode = (message: proto.IMessage): boolean => {
 	const normalized = normalizeMessageContent(message)
-	const hasValidInteractive =
-		normalized?.interactiveMessage &&
-		!normalized.interactiveMessage.carouselMessage &&
-		!normalized.interactiveMessage.collectionMessage &&
-		!normalized.interactiveMessage.shopStorefrontMessage
+	if (!normalized) return false
 	return !!(
-		normalized?.buttonsMessage ||
-		normalized?.interactiveMessage ||
-		normalized?.listMessage ||
-		hasValidInteractive
+		normalized.buttonsMessage ||
+		normalized.listMessage ||
+		normalized.templateMessage ||
+		(normalized.interactiveMessage && (normalized.interactiveMessage.nativeFlowMessage || normalized.interactiveMessage.carouselMessage))
 	)
 }

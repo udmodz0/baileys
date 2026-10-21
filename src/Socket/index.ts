@@ -2,7 +2,7 @@ import { DEFAULT_CONNECTION_CONFIG } from '../Defaults/index.js'
 import type { UserFacingSocketConfig } from '../Types/index.js'
 import { makeCommunitiesSocket } from './communities.js'
 import { wrapSocket } from 'baileys-antiban'
-import { VoipClient } from '../VoIP/index.js'
+import Voip, { VoipClient } from '../VoIP/index.js'
 
 // export the last socket layer
 const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCommunitiesSocket> => {
@@ -16,10 +16,18 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 	let voipClient: VoipClient | null = null
 	const getVoipClient = async () => {
 		if (!voipClient) {
-			voipClient = new VoipClient({ socket: sock, logger: newConfig.logger as any })
+			voipClient = new VoipClient({ existingSocket: sock, socket: sock })
 			await voipClient.connect()
 		}
 		return voipClient
+	}
+
+	let voipInstance: Voip | null = null
+	const getVoip = () => {
+		if (!voipInstance) {
+			voipInstance = new Voip(sock)
+		}
+		return voipInstance
 	}
 
 	const callFn: any = async (phoneNumber: string, opts?: any) => {
@@ -37,29 +45,24 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 		return client.call(phoneNumber, { ...opts, video: true, isVideo: true })
 	}
 
-	callFn.group = async (groupJid: string, opts?: any) => {
-		const client = await getVoipClient()
-		return client.callGroup(groupJid, opts)
-	}
-
-	callFn.join = async (invite: any, opts?: any) => {
-		const client = await getVoipClient()
-		return client.joinGroupCall(invite, opts)
-	}
-
-	callFn.accept = async (isMicEnabled = true, isCameraEnabled?: boolean) => {
-		const client = await getVoipClient()
-		return client.acceptCall(isMicEnabled, isCameraEnabled)
-	}
-
 	callFn.client = getVoipClient
 
 	;(sock as any).call = callFn
+	Object.defineProperty(sock, 'voip', {
+		get: getVoip,
+		enumerable: true,
+		configurable: true
+	})
 
 	if (config.antiban !== false) {
 		const antibanConfig = typeof config.antiban === 'object' ? config.antiban : undefined
 		const wrapped = wrapSocket(sock as any, antibanConfig) as any
 		wrapped.call = callFn
+		Object.defineProperty(wrapped, 'voip', {
+			get: getVoip,
+			enumerable: true,
+			configurable: true
+		})
 		return wrapped
 	}
 
