@@ -1,6 +1,6 @@
 # AI Developer Guide: MessageBuilder (AIRich)
 
-This guide is designed for AI models (LLMs) and developers to quickly understand and implement the `AIRich` message builder in the `amiudmodz` library.
+This guide is designed for AI models (LLMs) and developers to quickly understand and implement the `AIRich` message builder in the `@udmodz0/baileys` library.
 
 ## Core Concept
 `AIRich` allows creating a single message bubble that can be surgically updated in real-time. It uses a "node-based" system where each content element (text, image, table) can be targeted by a unique `id`.
