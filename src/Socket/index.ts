@@ -58,6 +58,7 @@ const makeWASocket = (config: UserFacingSocketConfig): ReturnType<typeof makeCom
 		const antibanConfig = typeof config.antiban === 'object' ? config.antiban : undefined
 		const wrapped = wrapSocket(sock as any, antibanConfig) as any
 		wrapped.call = callFn
+		wrapped.sendChannelStatus = (sock as any).sendChannelStatus
 		Object.defineProperty(wrapped, 'voip', {
 			get: getVoip,
 			enumerable: true,

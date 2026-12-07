@@ -8,6 +8,7 @@ export * from './WABinary/index.js'
 export * from './WAM/index.js'
 export * from './WAUSync/index.js'
 export * from './VoIP/index.js'
+export { CHAT_THEMES } from './Socket/messages-send.js'
 
 export type WASocket = ReturnType<typeof makeWASocket>
 export { makeWASocket }

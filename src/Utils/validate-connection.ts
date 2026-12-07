@@ -13,18 +13,43 @@ import { Curve, hmacSign } from './crypto'
 import { encodeBigEndian } from './generics'
 import { createSignalIdentity } from './signal'
 
+const isAndroidBrowser = (browser: SocketConfig['browser']) =>
+	browser[0] === 'Android' || browser[1] === 'Android'
+
 const getUserAgent = (config: SocketConfig): proto.ClientPayload.IUserAgent => {
+	const isAndroid = isAndroidBrowser(config.browser)
+	const isBusiness =
+		isAndroid &&
+		Boolean(
+			config.browser.some(b => b?.toLowerCase().includes('business') || b?.toLowerCase().includes('smb')) ||
+				config.isBusiness === true
+		)
+	const osVersion = isAndroid
+		? config.browser[0] === 'Android'
+			? config.browser[2] || '13.0.0'
+			: config.browser[0] || '13.0.0'
+		: '10.15.7'
+	const device = isAndroid
+		? config.browser[0] === 'Android'
+			? config.browser[1] || 'Pixel 7'
+			: config.browser[2] || 'Pixel 7'
+		: 'Desktop'
+
 	return {
 		appVersion: {
 			primary: config.version[0],
 			secondary: config.version[1],
 			tertiary: config.version[2]
 		},
-		platform: proto.ClientPayload.UserAgent.Platform.WEB,
+		platform: isAndroid
+			? isBusiness
+				? proto.ClientPayload.UserAgent.Platform.SMB_ANDROID
+				: proto.ClientPayload.UserAgent.Platform.ANDROID
+			: proto.ClientPayload.UserAgent.Platform.WEB,
 		releaseChannel: proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
-		osVersion: '10.15.7',
-		device: 'Desktop',
-		osBuildNumber: '24H2',
+		osVersion,
+		device,
+		osBuildNumber: isAndroid ? 'TQ3A.230805.001' : '24H2',
 		localeLanguageIso6391: 'en',
 
 		mnc: '000',
@@ -58,7 +83,9 @@ const getClientPayload = (config: SocketConfig) => {
 		userAgent: getUserAgent(config)
 	}
 
-	payload.webInfo = getWebInfo(config)
+	if (!isAndroidBrowser(config.browser)) {
+		payload.webInfo = getWebInfo(config)
+	}
 
 	if (config.pushName) {
 		payload.pushName = config.pushName
@@ -72,7 +99,7 @@ export const generateLoginNode = (userJid: string, config: SocketConfig): proto.
 	const payload: proto.IClientPayload = {
 		...getClientPayload(config),
 		// Existing companion sessions need an active login. Passive login can be rejected with 428.
-		passive: true,
+		passive: false,
 		pull: true,
 		username: +user,
 		device: device,
@@ -102,7 +129,9 @@ export const generateRegistrationNode = (
 
 	const companion: proto.IDeviceProps = {
 		os: config.browser[0],
-		platformType: getPlatformType(config.browser[1]),
+		platformType: isAndroidBrowser(config.browser)
+			? proto.DeviceProps.PlatformType.ANDROID_TABLET
+			: getPlatformType(config.browser[1]),
 		requireFullSync: config.syncFullHistory,
 		historySyncConfig: {
 			storageQuotaMb: 10240,

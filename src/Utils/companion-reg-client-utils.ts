@@ -31,6 +31,9 @@ export const getCompanionWebClientType = ([os, browserName]: WABrowserDescriptio
 }
 
 export const getCompanionPlatformId = (browser: WABrowserDescription): string => {
+	if (browser[0] === 'Android' || browser[1] === 'Android') {
+		return CompanionWebClientType.OTHER_WEB_CLIENT.toString()
+	}
 	return getCompanionWebClientType(browser).toString()
 }
 

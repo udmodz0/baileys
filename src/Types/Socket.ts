@@ -172,4 +172,7 @@ export type SocketConfig = {
 	 * If not set to false, the socket will be automatically wrapped with `baileys-antiban` middleware.
 	 */
 	antiban?: boolean | any
+
+	/** Whether to identify as a WhatsApp Business client when using Android browser config */
+	isBusiness?: boolean
 }

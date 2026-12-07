@@ -13,8 +13,9 @@ import type {
 import { DisconnectReason } from '../Types/index.js'
 import { type BinaryNode, getAllBinaryNodeChildren, jidDecode } from '../WABinary/index.js'
 import { sha256 } from './crypto'
+import { requestWaWebVersion } from './wa-web-version'
 
-const baileysVersion = [2, 3000, 1043857760]
+const baileysVersion = [2, 3000, 1057620564]
 
 export const BufferJSON = {
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -280,31 +281,13 @@ export const fetchLatestBaileysVersion = async (options: RequestInit = {}) => {
  */
 export const fetchLatestWaWebVersion = async (options: RequestInit = {}) => {
 	try {
-		// Absolute minimal headers required to bypass anti-bot detection
-		const defaultHeaders = {
-			'sec-fetch-site': 'none',
-			'user-agent':
-				'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-		}
-
-		const headers = { ...defaultHeaders, ...options.headers }
-
-		const response = await fetch('https://web.whatsapp.com/', {
-			...options,
-			method: 'GET',
-			headers
-		})
+		const { response, version } = await requestWaWebVersion(options)
 
 		if (!response.ok) {
-			throw new Boom(`Failed to fetch WhatsApp Web: ${response.statusText}`, { statusCode: response.status })
+			throw new Boom(`Failed to fetch sw.js: ${response.statusText}`, { statusCode: response.status })
 		}
 
-		const data = await response.text()
-
-		const regex = /"client_revision"\s*:\s*(\d+)/
-		const match = data.match(regex)
-
-		if (!match?.[1]) {
+		if (!version) {
 			return {
 				version: baileysVersion as WAVersion,
 				isLatest: false,
@@ -314,10 +297,8 @@ export const fetchLatestWaWebVersion = async (options: RequestInit = {}) => {
 			}
 		}
 
-		const clientRevision = match[1]
-
 		return {
-			version: [2, 3000, +clientRevision] as WAVersion,
+			version: version as WAVersion,
 			isLatest: true
 		}
 	} catch (error) {

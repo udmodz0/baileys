@@ -30,8 +30,11 @@ import type { QuickReplyAction } from '../Types/Bussines.js'
 import type { LabelActionBody } from '../Types/Label'
 import { SyncState } from '../Types/State'
 import {
+	buildSimpleReportNode,
+	buildSpamReportIq,
 	chatModificationToAppPatch,
 	type ChatMutationMap,
+	checkStatusWA,
 	decodePatches,
 	decodeSyncdSnapshot,
 	encodeSyncdPatch,
@@ -43,7 +46,10 @@ import {
 	isMissingKeyError,
 	MAX_SYNC_ATTEMPTS,
 	newLTHashState,
-	processSyncAction
+	parseSpamReportResponse,
+	processSyncAction,
+	resolveReportContext,
+	type SpamReportMessageInput
 } from '../Utils/index.js'
 import { makeMutex } from '../Utils/make-mutex'
 import processMessage from '../Utils/process-message'
@@ -1486,8 +1492,33 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		privacySettings = undefined
 	})
 
+	const reportSpam = async (
+		jid: string,
+		options: {
+			messages?: SpamReportMessageInput[]
+			messageKeys?: Array<string | { id: string; fromMe?: boolean }>
+			spamFlow?: string
+		} = {}
+	) => {
+		const { reportJid, spamFlow } = await resolveReportContext(jid, (sock as any).signalRepository?.lidMapping)
+		if (options.messages?.length) {
+			const iq = buildSpamReportIq(reportJid, options.messages, options.spamFlow || spamFlow, logger)
+			const res = await query(iq)
+			return parseSpamReportResponse(res)
+		}
+		const node = buildSimpleReportNode(reportJid, options.messageKeys || [])
+		const res = await query({
+			tag: 'iq',
+			attrs: { type: 'set', xmlns: 'spam', to: S_WHATSAPP_NET },
+			content: [node]
+		})
+		return parseSpamReportResponse(res)
+	}
+
 	return {
 		...sock,
+		reportSpam,
+		checkStatusWA,
 		serverProps,
 		createCallLink,
 		getBotListV2,

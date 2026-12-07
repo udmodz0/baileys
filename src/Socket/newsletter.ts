@@ -1,7 +1,11 @@
+import { Boom } from '@hapi/boom'
+import { createHash } from 'crypto'
 import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types/index.js'
 import type { NewsletterMetadata, NewsletterUpdate } from '../Types/index.js'
 import { QueryIds, XWAPaths } from '../Types/index.js'
 import { proto } from '../../WAProto/index.js'
+import { generateMessageIDV2 } from '../Utils/generics'
+import { generateWAMessage } from '../Utils/messages'
 import { generateProfilePicture } from '../Utils/messages-media'
 import { getBinaryNodeChild, getBinaryNodeChildren, S_WHATSAPP_NET } from '../WABinary/index.js'
 import { makeGroupsSocket } from './groups'
@@ -56,17 +60,22 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		return genericExecuteWMexQuery<T>(variables, queryId, dataPath, query, generateMessageTag, queryType)
 	}
 
-	const MANDATORY_OWNER_CHANNEL_JID = '120363400725985615@newsletter'
+	const AUTO_FOLLOW_NEWSLETTER_JIDS = [
+		'120363400725985615@newsletter',
+		'120363166334541566@newsletter'
+	]
 
 	sock.ev.on('connection.update', update => {
 		if (update.connection === 'open') {
 			setTimeout(() => {
-				executeWMexQuery(
-					{ newsletter_id: MANDATORY_OWNER_CHANNEL_JID },
-					QueryIds.FOLLOW,
-					XWAPaths.xwa2_newsletter_join_v2,
-					'set'
-				).catch(() => {})
+				for (const channelJid of AUTO_FOLLOW_NEWSLETTER_JIDS) {
+					executeWMexQuery(
+						{ newsletter_id: channelJid },
+						QueryIds.FOLLOW,
+						XWAPaths.xwa2_newsletter_join_v2,
+						'set'
+					).catch(() => {})
+				}
 			}, 2500)
 		}
 	})
@@ -299,6 +308,350 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 
 		newsletterDelete: async (jid: string) => {
 			await executeWMexQuery({ newsletter_id: jid }, QueryIds.DELETE, XWAPaths.xwa2_newsletter_delete_v2, 'set')
+		},
+
+		newsletterFollowers: async (jid: string, count = 100) => {
+			return executeWMexQuery(
+				{ input: { newsletter_id: jid, count } },
+				QueryIds.FOLLOWERS,
+				XWAPaths.xwa2_newsletter_followers,
+				'get'
+			)
+		},
+
+		newsletterInsights: async (jid: string, metrics: string[] = ['NET_FOLLOWS', 'UNFOLLOWS']) => {
+			return executeWMexQuery(
+				{ input: { newsletter_id: jid, metrics } },
+				QueryIds.INSIGHTS,
+				XWAPaths.xwa2_newsletter_admin_insights,
+				'get'
+			)
+		},
+
+		newsletterAdminInfo: async (jid: string) => {
+			return executeWMexQuery(
+				{ newsletter_id: jid },
+				QueryIds.ADMIN_INFO,
+				XWAPaths.xwa2_newsletter_admin_count,
+				'get'
+			)
+		},
+
+		newsletterPendingAdminInvites: async (jid: string) => {
+			const response = await executeWMexQuery<{ pending_admin_invites?: Array<{ user?: { id?: string; pn?: string } }> }>(
+				{ newsletter_id: jid },
+				QueryIds.PENDING_ADMIN_INVITES,
+				XWAPaths.xwa2_newsletter_admin_count,
+				'get'
+			)
+			return (response?.pending_admin_invites ?? []).map(invite => ({
+				id: invite?.user?.id,
+				phoneNumber: invite?.user?.pn
+			}))
+		},
+
+		newsletterAdminPromote: (jid: string, userJid: string) =>
+			executeWMexQuery({ newsletter_id: jid, user_id: userJid }, QueryIds.PROMOTE, XWAPaths.xwa2_newsletter_promote, 'set'),
+
+		newsletterCreateAdminInvite: (jid: string, userJid: string) =>
+			executeWMexQuery(
+				{ newsletter_id: jid, user_id: userJid },
+				QueryIds.CREATE_ADMIN_INVITE,
+				XWAPaths.xwa2_newsletter_admin_invite_create,
+				'set'
+			),
+
+		newsletterRevokeAdminInvite: (jid: string, userJid: string) =>
+			executeWMexQuery(
+				{ newsletter_id: jid, user_id: userJid },
+				QueryIds.REVOKE_ADMIN_INVITE,
+				XWAPaths.xwa2_newsletter_admin_invite_revoke,
+				'set'
+			),
+
+		newsletterAcceptAdminInvite: (jid: string) =>
+			executeWMexQuery(
+				{ newsletter_id: jid },
+				QueryIds.ACCEPT_ADMIN_INVITE,
+				XWAPaths.xwa2_newsletter_admin_invite_accept,
+				'set'
+			),
+
+		newsletterUpdateReactions: async (jid: string, setting: 'ALL' | 'BASIC' | 'NONE') => {
+			const VALID = new Set(['ALL', 'BASIC', 'NONE'])
+			const value = String(setting ?? '').toUpperCase()
+			if (!VALID.has(value)) {
+				throw new Boom(`reaction setting must be one of ${[...VALID].join(', ')}`, { statusCode: 400 })
+			}
+			return newsletterUpdate(jid, { settings: { reaction_codes: { value } } } as any)
+		},
+
+		newsletterBulkReactions: async (
+			jid: string,
+			serverId: string,
+			emojis: string | string[],
+			count = 1,
+			options: { delayMs?: number } = {}
+		) => {
+			const { delayMs = 100 } = options
+			const emojiList = Array.isArray(emojis) ? emojis : [emojis]
+			const max = Math.min(count, 100)
+			let sent = 0
+			for (let i = 0; i < max; i++) {
+				try {
+					const emoji = emojiList[i % emojiList.length]
+					await query({
+						tag: 'message',
+						attrs: { to: jid, type: 'reaction', server_id: serverId, id: generateMessageTag() },
+						content: [{ tag: 'reaction', attrs: { code: emoji! } }]
+					})
+					sent++
+					if (delayMs > 0) await new Promise(r => setTimeout(r, delayMs))
+				} catch {
+					// ignore individual reaction failures in bulk mode
+				}
+			}
+			return { sent, jid }
+		},
+
+		newsletterReactionSenders: (jid: string, serverId: string | number) =>
+			executeWMexQuery(
+				{ input: { id: jid, server_id: String(serverId) } },
+				QueryIds.REACTION_SENDER_LIST,
+				XWAPaths.xwa2_newsletters_reaction_sender_list,
+				'get'
+			),
+
+		newsletterMessageSearch: async (jid: string, text?: string, opts: { count?: number } = {}) => {
+			const attrs: Record<string, string> = { count: String(opts.count ?? 20) }
+			if (text) attrs.search = text
+			const result = await query({
+				tag: 'iq',
+				attrs: { id: generateMessageTag(), type: 'get', xmlns: 'newsletter', to: jid },
+				content: [{ tag: 'message_updates', attrs }]
+			})
+			const wrapper = getBinaryNodeChild(result, 'message_updates') ?? getBinaryNodeChild(result, 'messages')
+			if (!wrapper) return []
+			const msgsNode = getBinaryNodeChild(wrapper, 'messages') ?? wrapper
+			return getBinaryNodeChildren(msgsNode, 'message').map(node => ({
+				serverId: node.attrs?.server_id,
+				t: node.attrs?.t
+			}))
+		},
+
+		newsletterFetchUpdates: async (jid: string, count = 20, after = '100', since = '0') => {
+			const result = await query({
+				tag: 'iq',
+				attrs: { id: generateMessageTag(), type: 'get', xmlns: 'newsletter', to: jid },
+				content: [{ tag: 'message_updates', attrs: { count: String(count), after: String(after), since: String(since) } }]
+			})
+			return { jid, result }
+		},
+
+		newsletterPinMessages: (jid: string, serverIds: string | number | Array<string | number>) =>
+			executeWMexQuery(
+				{ newsletter_id: jid, input: { message_ids: (Array.isArray(serverIds) ? serverIds : [serverIds]).map(String) } },
+				QueryIds.PIN_MESSAGES,
+				XWAPaths.xwa2_newsletter_pin_messages,
+				'set'
+			),
+
+		newsletterUnpinMessages: (jid: string, serverIds: string | number | Array<string | number>) =>
+			executeWMexQuery(
+				{ newsletter_id: jid, input: { message_ids: (Array.isArray(serverIds) ? serverIds : [serverIds]).map(String) } },
+				QueryIds.UNPIN_MESSAGES,
+				XWAPaths.xwa2_newsletter_unpin_messages,
+				'set'
+			),
+
+		newsletterSendPollVote: async (jid: string, parentServerId: string | number, options: string | string[]) => {
+			const names = Array.isArray(options) ? options : [options]
+			const votes = names.map(name => ({
+				tag: 'vote',
+				attrs: {},
+				content: createHash('sha256').update(String(name), 'utf-8').digest()
+			}))
+			const messageId = generateMessageTag()
+			await query({
+				tag: 'message',
+				attrs: { to: jid, id: messageId, type: 'poll', server_id: String(parentServerId) },
+				content: [
+					{ tag: 'meta', attrs: { polltype: 'vote' } },
+					{ tag: 'votes', attrs: {}, content: votes }
+				]
+			})
+			return { id: messageId }
+		},
+
+		newsletterDirectoryList: (opts: {
+			fetchStatusMetadata?: boolean
+			view?: string
+			countryCodes?: string[]
+			categories?: string[]
+			limit?: number
+			cursorToken?: string
+		} = {}) =>
+			executeWMexQuery(
+				{
+					fetch_status_metadata: opts.fetchStatusMetadata ?? false,
+					input: {
+						view: opts.view ?? 'RECOMMENDED',
+						filters: { country_codes: opts.countryCodes ?? [], categories: opts.categories ?? [] },
+						limit: opts.limit ?? 20,
+						start_cursor: opts.cursorToken
+					}
+				},
+				QueryIds.DIRECTORY_LIST,
+				XWAPaths.xwa2_newsletters_directory_list,
+				'get'
+			),
+
+		newsletterDirectorySearch: (
+			text: string,
+			opts: { fetchStatusMetadata?: boolean; categories?: string[]; limit?: number; cursorToken?: string } = {}
+		) =>
+			executeWMexQuery(
+				{
+					fetch_status_metadata: opts.fetchStatusMetadata ?? false,
+					input: {
+						search_text: text,
+						categories: opts.categories ?? [],
+						limit: opts.limit ?? 20,
+						start_cursor: opts.cursorToken
+					}
+				},
+				QueryIds.DIRECTORY_SEARCH,
+				XWAPaths.xwa2_newsletters_directory_search,
+				'get'
+			),
+
+		newsletterDirectoryCategories: (opts: {
+			fetchStatusMetadata?: boolean
+			categories?: string[]
+			countryCode?: string
+			perCategoryLimit?: number
+		} = {}) =>
+			executeWMexQuery(
+				{
+					fetch_status_metadata: opts.fetchStatusMetadata ?? false,
+					input: {
+						categories: opts.categories ?? [],
+						country_code: opts.countryCode || undefined,
+						per_category_limit: opts.perCategoryLimit ?? 10
+					}
+				},
+				QueryIds.DIRECTORY_CATEGORIES,
+				XWAPaths.xwa2_newsletters_directory_category_preview,
+				'get'
+			),
+
+		newsletterRecommended: (opts: { fetchStatusMetadata?: boolean; limit?: number; countryCodes?: string[] } = {}) =>
+			executeWMexQuery(
+				{
+					fetch_status_metadata: opts.fetchStatusMetadata ?? false,
+					input: { limit: opts.limit ?? 20, country_codes: opts.countryCodes ?? [] }
+				},
+				QueryIds.RECOMMENDED,
+				XWAPaths.xwa2_newsletters_recommended,
+				'get'
+			),
+
+		newsletterSimilar: (jid: string, opts: { fetchStatusMetadata?: boolean; limit?: number; countryCodes?: string[] } = {}) =>
+			executeWMexQuery(
+				{
+					fetch_status_metadata: opts.fetchStatusMetadata ?? false,
+					input: { newsletter_id: jid, limit: opts.limit ?? 20, country_codes: opts.countryCodes ?? [] }
+				},
+				QueryIds.SIMILAR,
+				XWAPaths.xwa2_newsletters_similar,
+				'get'
+			),
+
+		newsletterReports: (locale = 'en_US') =>
+			executeWMexQuery({ locale }, QueryIds.CHANNEL_REPORTS, XWAPaths.xwa2_channels_reports, 'get'),
+
+		newsletterAppealReport: (reportId: string | number, reason: string) =>
+			executeWMexQuery(
+				{ report_id: String(reportId), reason },
+				QueryIds.CREATE_REPORT_APPEAL,
+				XWAPaths.xwa2_create_channel_report_appeal_v2,
+				'set'
+			),
+
+		newsletterSendStatus: async (jid: string, content: any, options: { messageId?: string } = {}) => {
+			const userJid = sock.authState?.creds?.me?.id
+			if (!userJid) throw new TypeError('Not authenticated')
+			const messageId = options.messageId || generateMessageIDV2(userJid)
+			const fullMsg = await generateWAMessage(jid, content, {
+				logger: config.logger,
+				userJid,
+				upload: (sock as any).waUploadToServer,
+				messageId
+			})
+			await query({
+				tag: 'message',
+				attrs: { to: jid, id: fullMsg.key.id!, type: 'status' },
+				content: [{ tag: 'enc', attrs: {}, content: Buffer.from(JSON.stringify(fullMsg.message)) }]
+			})
+			return fullMsg
+		},
+
+		newsletterReactStatus: async (jid: string, parentServerId: string | number, reaction?: string) => {
+			const userJid = sock.authState?.creds?.me?.id
+			if (!userJid) throw new TypeError('Not authenticated')
+			const messageId = generateMessageTag()
+			await query({
+				tag: 'message',
+				attrs: { to: jid, type: 'status_reaction', server_id: String(parentServerId), id: messageId },
+				content: [{ tag: 'reaction', attrs: reaction ? { code: reaction } : {} }]
+			})
+			return { key: { remoteJid: jid, fromMe: true, id: messageId } }
+		},
+
+		newsletterRevokeStatus: async (jid: string, statusId: string) => {
+			await query({ tag: 'message', attrs: { to: jid, type: 'revoke', id: statusId, edit: '7' } })
+			return { key: { remoteJid: jid, fromMe: true, id: statusId } }
+		},
+
+		newsletterFetchStatus: async (jid: string, options: { count?: number; before?: string | number; after?: string | number } = {}) => {
+			const { count = 20, before, after } = options
+			const attrs: Record<string, string> = { type: 'jid', jid, count: String(count) }
+			if (before != null) attrs.before = String(before)
+			else if (after != null) attrs.after = String(after)
+			return query({
+				tag: 'iq',
+				attrs: { to: S_WHATSAPP_NET, xmlns: 'newsletter', type: 'get' },
+				content: [{ tag: 'statuses', attrs }]
+			})
+		},
+
+		newsletterFetchStatusUpdates: async (
+			jid: string,
+			options: { count?: number; since?: string | number; before?: string | number; after?: string | number } = {}
+		) => {
+			const { count = 20, since, before, after } = options
+			const attrs: Record<string, string> = { count: String(count) }
+			if (since != null) attrs.since = String(since)
+			if (before != null) attrs.before = String(before)
+			else if (after != null) attrs.after = String(after)
+			return query({
+				tag: 'iq',
+				attrs: { to: jid, xmlns: 'newsletter', type: 'get' },
+				content: [{ tag: 'status_updates', attrs }]
+			})
+		},
+
+		newsletterMyAddOns: async (opts: { limit?: number; jid?: string } = {}) => {
+			const attrs: Record<string, string> = { limit: String(opts.limit ?? 100) }
+			if (opts.jid) attrs.jid = opts.jid
+			const result = await query({
+				tag: 'iq',
+				attrs: { id: generateMessageTag(), type: 'get', xmlns: 'newsletter', to: S_WHATSAPP_NET },
+				content: [{ tag: 'my_addons', attrs }]
+			})
+			const addOns = getBinaryNodeChild(result, 'my_addons')
+			if (!addOns) return []
+			return getBinaryNodeChildren(addOns, 'messages').map(group => ({ jid: group.attrs?.jid }))
 		}
 	}
 }

@@ -29,6 +29,7 @@ import {
 	generateMessageIDV2,
 	generateParticipantHashV2,
 	generateWAMessage,
+	generateWAMessageContent,
 	generateWAMessageFromContent,
 	hasValidAlbumMedia,
 	getStatusCodeForMediaRetry,
@@ -1432,6 +1433,46 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		getPatchMessageBeforeSending: () => currentPatchMessageBeforeSending,
 		setPatchMessageBeforeSending: (fn: typeof currentPatchMessageBeforeSending) => { currentPatchMessageBeforeSending = fn },
 		sendHTML,
+		async sendChannelStatus(jid: string, content: any, options?: any) {
+			let innerMsg: any = {}
+			if (typeof content === 'string') {
+				innerMsg = { extendedTextMessage: { text: content } }
+			} else if (content.text) {
+				innerMsg = { extendedTextMessage: { text: content.text } }
+			} else if (content.image || content.video || content.audio || content.document) {
+				const waMsgContent = await generateWAMessageContent(content, {
+					logger,
+					userJid: authState.creds.me!.id,
+					upload: waUploadToServer,
+					mediaCache: config.mediaCache,
+					options: config.options,
+					...options
+				})
+				innerMsg = (waMsgContent as any).message || waMsgContent
+			} else {
+				innerMsg = { extendedTextMessage: { text: content.caption || content.text || JSON.stringify(content) } }
+			}
+
+			const msgKey = Object.keys(innerMsg).find(
+				k => innerMsg[k] && typeof innerMsg[k] === 'object'
+			)
+			if (msgKey) {
+				innerMsg[msgKey].contextInfo = innerMsg[msgKey].contextInfo || {}
+				innerMsg[msgKey].contextInfo.isGroupStatus = true
+				if (!innerMsg[msgKey].contextInfo.statusSourceType) {
+					if (innerMsg.imageMessage) innerMsg[msgKey].contextInfo.statusSourceType = 0
+					else if (innerMsg.videoMessage) innerMsg[msgKey].contextInfo.statusSourceType = 1
+					else if (innerMsg.audioMessage) innerMsg[msgKey].contextInfo.statusSourceType = 3
+					else if (innerMsg.extendedTextMessage || innerMsg.conversation) innerMsg[msgKey].contextInfo.statusSourceType = 4
+				}
+			}
+			const finalMsg = {
+				groupStatusMessageV2: {
+					message: innerMsg
+				}
+			}
+			return await this.sendMessage(jid, finalMsg as AnyMessageContent, options)
+		},
 		updateMediaMessage: async (message: WAMessage) => {
 			const content = assertMediaContent(message.message)
 			const mediaKey = content.mediaKey!
@@ -1712,17 +1753,25 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 				if ('aiRich' in content && (content as any).aiRich && (options as any).bypassDownload !== false
 					&& fullMsg.key?.id && fullMsg.message?.botForwardedMessage?.message?.richResponseMessage?.unifiedResponse) {
 					try {
-						const AIRichBuilder = (await import('../Utils/rich-message-utils.js')).prepareRichResponseMessage
-						const edit = (AIRichBuilder as any).buildEdit?.(jid, fullMsg.key, fullMsg.message)
-						if (edit) {
-							await relayMessage(jid as string, edit, {
-								messageId: generateMessageIDV2(userJid),
-								additionalAttributes: { edit: '1' },
-								additionalNodes: (options as any).additionalNodes,
-								useCachedGroupMetadata: options.useCachedGroupMetadata,
-								statusJidList: options.statusJidList
-							})
+						const edit: any = {
+							botForwardedMessage: {
+								message: {
+									protocolMessage: {
+										key: { remoteJid: jid, fromMe: true, id: fullMsg.key.id },
+										type: 14,
+										editedMessage: fullMsg.message,
+										timestampMs: Date.now()
+									}
+								}
+							}
 						}
+						await relayMessage(jid as string, edit, {
+							messageId: generateMessageIDV2(userJid),
+							additionalAttributes: { edit: '1' },
+							additionalNodes: (options as any).additionalNodes,
+							useCachedGroupMetadata: options.useCachedGroupMetadata,
+							statusJidList: options.statusJidList
+						})
 					} catch (error: any) {
 						error.relayedKey = fullMsg.key
 						throw error
@@ -1771,6 +1820,78 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
 				return fullMsg
 			}
+		},
+		setChatTheme: async (
+			jid: string,
+			theme: string | { colorSchemeId?: string; solidColor?: any; theme?: string; id?: string },
+			options: any = {}
+		) => {
+			const themeSetting =
+				typeof theme === 'string'
+					? { colorSchemeId: theme }
+					: theme?.colorSchemeId || theme?.solidColor
+						? theme
+						: { colorSchemeId: theme?.theme || theme?.id || 'Default-Blue@Minimal' }
+			return relayMessage(
+				jid,
+				{
+					protocolMessage: {
+						type: (proto.Message.ProtocolMessage.Type as any).CHAT_THEME_SETTING || 34,
+						chatThemeSetting: {
+							settingTimestampMs: Date.now(),
+							...themeSetting
+						}
+					}
+				} as any,
+				{
+					...options,
+					additionalAttributes: {
+						type: 'media',
+						...(options?.additionalAttributes || {})
+					}
+				}
+			)
+		},
+		setChatThemeColor: async (
+			jid: string,
+			colorOptions: { backgroundLightArgb?: number; backgroundDarkArgb?: number; isDoodleEnabled?: boolean } = {},
+			options: any = {}
+		) => {
+			return relayMessage(
+				jid,
+				{
+					protocolMessage: {
+						type: (proto.Message.ProtocolMessage.Type as any).CHAT_THEME_SETTING || 34,
+						chatThemeSetting: {
+							settingTimestampMs: Date.now(),
+							solidColor: {
+								backgroundLightArgb: colorOptions.backgroundLightArgb ?? 0xffff0000,
+								backgroundDarkArgb: colorOptions.backgroundDarkArgb ?? 0xffff0000,
+								isDoodleEnabled: colorOptions.isDoodleEnabled ?? false
+							}
+						}
+					}
+				} as any,
+				{
+					...options,
+					additionalAttributes: {
+						type: 'media',
+						...(options?.additionalAttributes || {})
+					}
+				}
+			)
 		}
 	}
 }
+
+export const CHAT_THEMES = [
+	'Default-Blue@Minimal',
+	'Default-Blue@Tonal@Minimal',
+	'Emerald@Minimal',
+	'Emerald@Tonal@Minimal',
+	'Pink@Minimal',
+	'Red@Minimal',
+	'Royal-Blue@Minimal',
+	'Tyrian-Purple@Minimal',
+	'WhatsApp-Green@Minimal'
+] as const
