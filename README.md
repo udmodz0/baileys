@@ -8,7 +8,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-007ACC?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![WhatsApp](https://img.shields.io/badge/WhatsApp-API-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](https://web.whatsapp.com)
 
-[![npm version](https://img.shields.io/npm/v/amiudmodz?style=for-the-badge&color=7c3aed&logoColor=white)](https://www.npmjs.com/package/amiudmodz)
+[![npm version](https://img.shields.io/npm/v/@udmodz0/baileys?style=for-the-badge&color=7c3aed&logoColor=white)](https://www.npmjs.com/package/@udmodz0/baileys)
 [![License](https://img.shields.io/badge/License-MIT-00d4ff?style=for-the-badge&logoColor=white)](https://github.com/udmodz0)
 [![Status](https://img.shields.io/badge/Status-Active-00ff88?style=for-the-badge&logoColor=white)](https://github.com/udmodz0)
 
@@ -29,7 +29,7 @@
 
 ## <img src="https://media.giphy.com/media/iY8CRBdQXODJSCERIr/giphy.gif" width="30"/> &nbsp;About
 
-> **Baileys (UDMODZ Edition)** is a lightweight, high-performance WhatsApp Web API library (published as `amiudmodz`). It implements the complete WhatsApp Web socket protocol and enables developers to build custom and powerful WhatsApp bots via Node.js limitlessly. Both authentication types (Pairing Code and QR Code) are natively supported.
+> **Baileys (UDMODZ Edition)** is a lightweight, high-performance WhatsApp Web API library (published as `@udmodz0/baileys`). It implements the complete WhatsApp Web socket protocol and enables developers to build custom and powerful WhatsApp bots via Node.js limitlessly. Both authentication types (Pairing Code and QR Code) are natively supported.
 
 > [!IMPORTANT]
 > **📖 Official Documentation & AI Assistant Website**:
