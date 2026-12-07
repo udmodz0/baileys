@@ -1,5 +1,6 @@
 import * as nodeCrypto from 'crypto'
-import { generateKeyPair } from 'libsignal/src/curve'
+import { curve as signalCurve } from '../../Foundation/libsignal-core.js'
+const { generateKeyPair } = signalCurve
 
 type KeyPairType = ReturnType<typeof generateKeyPair>
 

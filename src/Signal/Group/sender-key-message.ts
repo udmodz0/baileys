@@ -1,4 +1,5 @@
-import { calculateSignature, verifySignature } from 'libsignal/src/curve'
+import { curve as signalCurve } from '../../Foundation/libsignal-core.js'
+const { calculateSignature, verifySignature } = signalCurve
 import { proto } from '../../../WAProto/index.js'
 import { CiphertextMessage } from './ciphertext-message'
 

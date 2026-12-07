@@ -1,4 +1,5 @@
-import { decrypt, encrypt } from 'libsignal/src/crypto'
+import { crypto as signalCrypto } from '../../Foundation/libsignal-core.js'
+const { decrypt, encrypt } = signalCrypto
 import { SenderKeyMessage } from './sender-key-message'
 import { SenderKeyName } from './sender-key-name'
 import { SenderKeyRecord } from './sender-key-record'

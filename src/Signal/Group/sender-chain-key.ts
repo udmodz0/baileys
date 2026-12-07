@@ -1,4 +1,5 @@
-import { calculateMAC } from 'libsignal/src/crypto'
+import { crypto as signalCrypto } from '../../Foundation/libsignal-core.js'
+const { calculateMAC } = signalCrypto
 import { SenderMessageKey } from './sender-message-key'
 
 export class SenderChainKey {

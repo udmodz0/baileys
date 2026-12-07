@@ -1,4 +1,5 @@
-import { deriveSecrets } from 'libsignal/src/crypto'
+import { crypto as signalCrypto } from '../../Foundation/libsignal-core.js'
+const { deriveSecrets } = signalCrypto
 
 export class SenderMessageKey {
 	private readonly iteration: number
