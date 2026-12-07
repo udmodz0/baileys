@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { createHash } from 'crypto'
 import { createWriteStream, promises as fs } from 'fs'
 import { tmpdir } from 'os'

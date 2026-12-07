@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import type { Contact } from './Contact'
 
 export enum SyncState {

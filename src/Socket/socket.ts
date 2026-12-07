@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { randomBytes } from 'crypto'
 import { URL } from 'url'
 import { promisify } from 'util'

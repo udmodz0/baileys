@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { extractGroupMetadata } from '../../Socket/groups'
 import type { BinaryNode } from '../../WABinary/index.js'
 

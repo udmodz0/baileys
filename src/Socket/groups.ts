@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { proto } from '../../WAProto/index.js'
 import type { GroupMetadata, GroupParticipant, ParticipantAction, SocketConfig, WAMessageKey } from '../Types/index.js'
 import { WAMessageAddressingMode, WAMessageStubType } from '../Types/index.js'

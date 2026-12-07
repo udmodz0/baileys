@@ -1,4 +1,4 @@
-import NodeCache from '@cacheable/node-cache'
+import NodeCache from '../Foundation/cache.js'
 import { areJidsSameUser, type BinaryNode, getBinaryNodeChild, jidDecode } from '../WABinary/index.js'
 import { isStringNullOrEmpty } from './generics'
 import type { ILogger } from './logger'

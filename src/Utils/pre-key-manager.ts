@@ -1,4 +1,4 @@
-import PQueue from 'p-queue'
+import PQueue from '../Foundation/concurrency.js'
 import type { SignalDataSet, SignalDataTypeMap, SignalKeyStore } from '../Types/index.js'
 import type { ILogger } from './logger'
 

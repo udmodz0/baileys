@@ -1,5 +1,5 @@
-import NodeCache from '@cacheable/node-cache'
-import { Boom } from '@hapi/boom'
+import NodeCache from '../Foundation/cache.js'
+import { Boom } from '../Foundation/boom.js'
 import { proto } from '../../WAProto/index.js'
 import { DEFAULT_CACHE_TTLS, HISTORY_SYNC_PAUSED_TIMEOUT_MS, PROCESSABLE_HISTORY_TYPES } from '../Defaults/index.js'
 import type {

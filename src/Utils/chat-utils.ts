@@ -1,5 +1,5 @@
-import { Boom } from '@hapi/boom'
-import { expandAppStateKeys } from 'whatsapp-rust-bridge'
+import { Boom } from '../Foundation/boom.js'
+import { expandAppStateKeys } from '../Foundation/wa-crypto.js'
 import { proto } from '../../WAProto/index.js'
 import type {
 	BaileysEventEmitter,

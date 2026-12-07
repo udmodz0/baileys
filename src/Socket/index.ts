@@ -1,7 +1,7 @@
 import { DEFAULT_CONNECTION_CONFIG } from '../Defaults/index.js'
 import type { UserFacingSocketConfig } from '../Types/index.js'
 import { makeCommunitiesSocket } from './communities.js'
-import { wrapSocket } from 'baileys-antiban'
+import { wrapSocket } from '../Foundation/antiban.js'
 import Voip, { VoipClient } from '../VoIP/index.js'
 
 // export the last socket layer

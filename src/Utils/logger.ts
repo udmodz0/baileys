@@ -1,4 +1,4 @@
-import P from 'pino'
+import { createLogger } from '../Foundation/logger.js'
 
 export interface ILogger {
 	level: string
@@ -10,4 +10,4 @@ export interface ILogger {
 	error(obj: unknown, msg?: string): void
 }
 
-export default P({ timestamp: () => `,"time":"${new Date().toJSON()}"` })
+export default createLogger({ class: 'baileys' }) as ILogger

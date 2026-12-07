@@ -1,4 +1,4 @@
-import { Mutex as AsyncMutex } from 'async-mutex'
+import { Mutex as AsyncMutex } from '../Foundation/concurrency.js'
 
 export const makeMutex = () => {
 	const mutex = new AsyncMutex()

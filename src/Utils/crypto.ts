@@ -1,13 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'crypto'
-import {
-	calculateAgreement,
-	calculateSignature,
-	generateKeyPair,
-	verifySignature
-} from 'whatsapp-rust-bridge'
+import { randomX25519, sharedKey as curveSharedKey, sign as curveSign, verify as curveVerify } from '../Foundation/curve25519.js'
 import { KEY_BUNDLE_TYPE } from '../Defaults/index.js'
 import type { KeyPair } from '../Types/index.js'
-export { md5, hkdf } from 'whatsapp-rust-bridge'
+export { md5, hkdf } from '../Foundation/wa-crypto.js'
 
 // insure browser & node compatibility
 const { subtle } = globalThis.crypto
@@ -18,7 +13,7 @@ export const generateSignalPubKey = (pubKey: Uint8Array | Buffer) =>
 
 export const Curve = {
 	generateKeyPair: (): KeyPair => {
-		const { pubKey, privKey } = generateKeyPair()
+		const { pubKey, privKey } = randomX25519()
 		return {
 			private: Buffer.from(privKey),
 			// remove version byte
@@ -26,13 +21,13 @@ export const Curve = {
 		}
 	},
 	sharedKey: (privateKey: Uint8Array, publicKey: Uint8Array) => {
-		const shared = calculateAgreement(generateSignalPubKey(publicKey), privateKey)
+		const shared = curveSharedKey(generateSignalPubKey(publicKey), privateKey)
 		return Buffer.from(shared)
 	},
-	sign: (privateKey: Uint8Array, buf: Uint8Array) => calculateSignature(privateKey, buf),
+	sign: (privateKey: Uint8Array, buf: Uint8Array) => curveSign(privateKey, buf),
 	verify: (pubKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => {
 		try {
-			return verifySignature(generateSignalPubKey(pubKey), message, signature)
+			return curveVerify(generateSignalPubKey(pubKey), message, signature)
 		} catch (error) {
 			return false
 		}

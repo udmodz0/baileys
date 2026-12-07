@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import type { AuthenticationCreds, Contact } from '../../Types/index.js'
 import { assertMeId, initAuthCreds } from '../../Utils/auth-utils'
 

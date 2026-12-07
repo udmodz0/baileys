@@ -1,4 +1,4 @@
-import { LRUCache } from 'lru-cache'
+import { LRUCache } from '../Foundation/cache.js'
 import type { LIDMapping, OptionsWithForce, SignalKeyStoreWithTransaction } from '../Types/index.js'
 import type { ILogger } from '../Utils/logger'
 import { isHostedPnUser, isLidUser, isPnUser, jidDecode, jidNormalizedUser, WAJIDDomains } from '../WABinary/index.js'

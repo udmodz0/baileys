@@ -1,8 +1,6 @@
-// @ts-ignore
-import * as libsignal from 'libsignal'
-// @ts-ignore
-import { PreKeyWhisperMessage } from 'libsignal/src/protobufs'
-import { LRUCache } from 'lru-cache'
+import * as libsignal from '../Foundation/libsignal-core.js'
+import { PreKeyWhisperMessage } from '../Foundation/libsignal-core.js'
+import { LRUCache } from '../Foundation/cache.js'
 import type { LIDMapping, SignalAuthState, SignalKeyStoreWithTransaction } from '../Types/index.js'
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
 import { generateSignalPubKey } from '../Utils/index.js'
@@ -159,7 +157,7 @@ export function makeLibSignalRepository(
 			return parsedKeys.transaction(async () => {
 				const { type: sigType, body } = await cipher.encrypt(data)
 				const type = sigType === 3 ? 'pkmsg' : 'msg'
-				return { type, ciphertext: Buffer.from(body, 'binary') }
+				return { type, ciphertext: typeof body === 'string' ? Buffer.from(body, 'binary') : Buffer.from(body) }
 			}, jid)
 		},
 

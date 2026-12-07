@@ -1,4 +1,4 @@
-import type { Boom } from '@hapi/boom'
+import type { Boom } from '../Foundation/boom.js'
 import { proto } from '../../WAProto/index.js'
 import type { AuthenticationCreds, LIDMapping, LIDMigrationUpdate } from './Auth'
 import type { WACallEvent } from './Call'

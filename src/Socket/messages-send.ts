@@ -1,5 +1,5 @@
-import NodeCache from '@cacheable/node-cache'
-import { Boom } from '@hapi/boom'
+import NodeCache from '../Foundation/cache.js'
+import { Boom } from '../Foundation/boom.js'
 import crypto, { randomBytes } from 'crypto'
 import { proto } from '../../WAProto/index.js'
 import { AssociationType } from '../Types/Message.js'

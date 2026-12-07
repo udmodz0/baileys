@@ -1,4 +1,3 @@
-import { encodeNode } from 'whatsapp-rust-bridge'
 import * as constants from './constants'
 import { type FullJid, jidDecode } from './jid-utils'
 import type { BinaryNode, BinaryNodeCodingOptions } from './types'
@@ -8,14 +7,6 @@ export const encodeBinaryNode = (
 	opts: Pick<BinaryNodeCodingOptions, 'TAGS' | 'TOKEN_MAP'> = constants,
 	buffer: number[] = [0]
 ): Buffer => {
-	if (opts === constants && buffer.length === 1 && buffer[0] === 0) {
-		try {
-			const wasmResult = encodeNode(node)
-			if (wasmResult && wasmResult.length > 0) {
-				return Buffer.from(wasmResult)
-			}
-		} catch {}
-	}
 	const encoded = encodeBinaryNodeInner(node, opts, buffer)
 	return Buffer.from(encoded)
 }

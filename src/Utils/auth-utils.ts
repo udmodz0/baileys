@@ -1,9 +1,9 @@
-import NodeCache from '@cacheable/node-cache'
-import { Boom } from '@hapi/boom'
+import NodeCache from '../Foundation/cache.js'
+import { Boom } from '../Foundation/boom.js'
 import { AsyncLocalStorage } from 'async_hooks'
-import { Mutex } from 'async-mutex'
+import { Mutex } from '../Foundation/concurrency.js'
 import { randomBytes } from 'crypto'
-import PQueue from 'p-queue'
+import PQueue from '../Foundation/concurrency.js'
 import { DEFAULT_CACHE_TTLS } from '../Defaults/index.js'
 import type {
 	AuthenticationCreds,

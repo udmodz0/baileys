@@ -1,4 +1,4 @@
-import WebSocket from 'ws'
+import { NativeWebSocket as WebSocket } from './native-websocket.js'
 import { DEFAULT_ORIGIN } from '../../Defaults/index.js'
 import { AbstractSocketClient } from './types'
 

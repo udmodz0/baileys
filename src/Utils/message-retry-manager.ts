@@ -1,4 +1,4 @@
-import { LRUCache } from 'lru-cache'
+import { LRUCache } from '../Foundation/cache.js'
 import type { proto } from '../../WAProto/index.js'
 import type { ILogger } from './logger'
 

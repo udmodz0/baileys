@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { Agent } from 'node:https'

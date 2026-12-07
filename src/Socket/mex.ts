@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import type { BinaryNode } from '../WABinary/index.js'
 import { getBinaryNodeChild, S_WHATSAPP_NET } from '../WABinary/index.js'
 

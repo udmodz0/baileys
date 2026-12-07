@@ -1,10 +1,11 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { execFile } from 'child_process'
 import * as Crypto from 'crypto'
 import { once } from 'events'
 import { createReadStream, createWriteStream, promises as fs, WriteStream } from 'fs'
 import type { Agent } from 'https'
-import type { IAudioMetadata } from 'music-metadata'
+import { audioDuration } from '../Foundation/audio-duration.js'
+import { decodeChannel0, waveformFromSamples } from '../Foundation/audio-samples.js'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { Readable, Transform } from 'stream'
@@ -274,20 +275,7 @@ export const mediaMessageSHA256B64 = (message: WAMessageContent) => {
 }
 
 export async function getAudioDuration(buffer: Buffer | string | Readable) {
-	const musicMetadata = await import('music-metadata')
-	let metadata: IAudioMetadata
-	const options = {
-		duration: true
-	}
-	if (Buffer.isBuffer(buffer)) {
-		metadata = await musicMetadata.parseBuffer(buffer, undefined, options)
-	} else if (typeof buffer === 'string') {
-		metadata = await musicMetadata.parseFile(buffer, options)
-	} else {
-		metadata = await musicMetadata.parseStream(buffer, undefined, options)
-	}
-
-	return metadata.format.duration
+	return audioDuration(buffer)
 }
 
 /**
@@ -295,8 +283,6 @@ export async function getAudioDuration(buffer: Buffer | string | Readable) {
  */
 export async function getAudioWaveform(buffer: Buffer | string | Readable, logger?: ILogger) {
 	try {
-		// @ts-ignore
-		const { default: decoder } = await import('audio-decode')
 		let audioData: Buffer
 		if (Buffer.isBuffer(buffer)) {
 			audioData = buffer
@@ -307,30 +293,12 @@ export async function getAudioWaveform(buffer: Buffer | string | Readable, logge
 			audioData = await toBuffer(buffer)
 		}
 
-		const audioBuffer = await decoder(audioData)
-
-		const rawData = audioBuffer.getChannelData(0) // We only need to work with one channel of data
-		const samples = 64 // Number of samples we want to have in our final data set
-		const blockSize = Math.floor(rawData.length / samples) // the number of samples in each subdivision
-		const filteredData: number[] = []
-		for (let i = 0; i < samples; i++) {
-			const blockStart = blockSize * i // the location of the first sample in the block
-			let sum = 0
-			for (let j = 0; j < blockSize; j++) {
-				sum = sum + Math.abs(rawData[blockStart + j] || 0) // find the sum of all the samples in the block
-			}
-
-			filteredData.push(sum / blockSize) // divide the sum by the block size to get the average
+		const rawData = await decodeChannel0(audioData)
+		if (!rawData || !rawData.length) {
+			return undefined
 		}
 
-		// This guarantees that the largest data point will be set to 1, and the rest of the data will scale proportionally.
-		const multiplier = Math.pow(Math.max(...filteredData), -1)
-		const normalizedData = filteredData.map(n => n * multiplier)
-
-		// Generate waveform like WhatsApp
-		const waveform = new Uint8Array(normalizedData.map(n => Math.floor(100 * n)))
-
-		return waveform
+		return waveformFromSamples(rawData, 64)
 	} catch (e) {
 		logger?.debug('Failed to generate waveform: ' + e)
 	}

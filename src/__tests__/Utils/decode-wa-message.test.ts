@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { decodeMessageNode } from '../../Utils/decode-wa-message'
 import type { BinaryNode } from '../../WABinary/index.js'
 

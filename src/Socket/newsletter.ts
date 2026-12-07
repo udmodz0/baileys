@@ -1,4 +1,4 @@
-import { Boom } from '@hapi/boom'
+import { Boom } from '../Foundation/boom.js'
 import { createHash } from 'crypto'
 import type { NewsletterCreateResponse, SocketConfig, WAMediaUpload } from '../Types/index.js'
 import type { NewsletterMetadata, NewsletterUpdate } from '../Types/index.js'

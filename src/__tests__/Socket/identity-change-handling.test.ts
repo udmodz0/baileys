@@ -1,4 +1,4 @@
-import NodeCache from '@cacheable/node-cache'
+import NodeCache from '../Foundation/cache.js'
 import { jest } from '@jest/globals'
 import P from 'pino'
 import { handleIdentityChange, type IdentityChangeContext } from '../../Utils/identity-change-handler'
