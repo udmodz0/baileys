@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 jobs:
   build-and-publish:
@@ -45,8 +46,8 @@ jobs:
             echo "${PKG_NAME}@${PKG_VER} is ready to publish."
           fi
 
-      - name: Publish Package to npmjs
+      - name: Publish Package to npmjs (Verified Provenance)
         if: steps.check_version.outputs.published == 'false'
-        run: npm publish --access public
+        run: npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN || secrets.npm_token }}

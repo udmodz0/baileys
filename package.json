@@ -1,8 +1,16 @@
 {
-    "name": "baileys",
+    "name": "@udmodz0/baileys",
     "version": "7.0.0",
     "type": "module",
     "description": "WhatsApp Baileys mod Powered by UDMODZ",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/udmodz0/baileys.git"
+    },
+    "homepage": "https://github.com/udmodz0/baileys#readme",
+    "bugs": {
+        "url": "https://github.com/udmodz0/baileys/issues"
+    },
     "keywords": [
         "whatsapp",
         "baileys",
