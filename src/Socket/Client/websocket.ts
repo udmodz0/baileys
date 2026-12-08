@@ -25,42 +25,62 @@ export class WebSocketClient extends AbstractSocketClient {
 
 		this.socket = new WebSocket(this.url, {
 			origin: DEFAULT_ORIGIN,
-			headers: this.config.options?.headers as {},
+			headers: { Origin: DEFAULT_ORIGIN, ...(this.config.options?.headers as Record<string, string>) },
 			handshakeTimeout: this.config.connectTimeoutMs,
 			timeout: this.config.connectTimeoutMs,
 			agent: this.config.agent
 		})
 
-		this.socket.setMaxListeners(0)
+		const socket = this.socket
+		socket.binaryType = 'arraybuffer'
 
-		// 'unexpected-response' is deliberately not forwarded: ws only aborts the handshake
-		// (and emits 'error' + 'close') when nothing listens to it, so re-emitting it would
-		// leave a non-101 upgrade stuck in CONNECTING forever
-		const events = ['close', 'error', 'upgrade', 'message', 'open', 'ping', 'pong']
-
-		for (const event of events) {
-			this.socket?.on(event, (...args: any[]) => this.emit(event, ...args))
+		socket.onopen = () => this.emit('open')
+		socket.onclose = (event: any) => this.emit('close', event?.code, event?.reason)
+		socket.onerror = (event: any) => {
+			const err = event?.error || new Error(event?.message || 'WebSocket error')
+			if (this.listenerCount('error') > 0) {
+				this.emit('error', err)
+			}
+		}
+		socket.onmessage = (event: any) => {
+			const data = event?.data
+			this.emit('message', typeof data === 'string' ? data : Buffer.from(data))
 		}
 	}
 
 	async close() {
-		if (!this.socket) {
+		const socket = this.socket
+		if (!socket) {
+			return
+		}
+
+		if (socket.readyState === WebSocket.CLOSED) {
+			this.socket = null
 			return
 		}
 
 		const closePromise = new Promise<void>(resolve => {
-			this.socket?.once('close', resolve)
+			this.once('close', () => resolve())
 		})
 
-		this.socket.close()
+		socket.close()
 
 		await closePromise
 
 		this.socket = null
 	}
 	send(str: string | Uint8Array, cb?: (err?: Error) => void): boolean {
-		this.socket?.send(str, cb)
-
-		return Boolean(this.socket)
+		if (!this.socket) {
+			cb?.(new Error('WebSocket is not connected'))
+			return false
+		}
+		try {
+			this.socket.send(str)
+			cb?.()
+			return true
+		} catch (err: any) {
+			cb?.(err)
+			return false
+		}
 	}
 }

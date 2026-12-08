@@ -13,21 +13,23 @@ export const generateSignalPubKey = (pubKey: Uint8Array | Buffer) =>
 
 export const Curve = {
 	generateKeyPair: (): KeyPair => {
-		const { pubKey, privKey } = randomX25519()
+		const { pub, priv } = randomX25519()
 		return {
-			private: Buffer.from(privKey),
-			// remove version byte
-			public: Buffer.from(pubKey.subarray(1))
+			private: Buffer.from(priv),
+			public: Buffer.from(pub)
 		}
 	},
 	sharedKey: (privateKey: Uint8Array, publicKey: Uint8Array) => {
-		const shared = curveSharedKey(generateSignalPubKey(publicKey), privateKey)
+		const priv32 = privateKey.length === 33 ? privateKey.subarray(1) : privateKey
+		const pub32 = publicKey.length === 33 ? publicKey.subarray(1) : publicKey
+		const shared = curveSharedKey(priv32, pub32)
 		return Buffer.from(shared)
 	},
 	sign: (privateKey: Uint8Array, buf: Uint8Array) => curveSign(privateKey, buf),
 	verify: (pubKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => {
 		try {
-			return curveVerify(generateSignalPubKey(pubKey), message, signature)
+			const pub32 = pubKey.length === 33 ? pubKey.subarray(1) : pubKey
+			return curveVerify(pub32, message, signature)
 		} catch (error) {
 			return false
 		}
