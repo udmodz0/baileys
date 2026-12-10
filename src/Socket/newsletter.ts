@@ -46,6 +46,16 @@ const parseNewsletterMetadata = (result: unknown): NewsletterMetadata | null => 
 	return null
 }
 
+const formatErrorMessage = (err: unknown): string => {
+	if (err instanceof Error) {
+		return err.message
+	}
+	if (typeof err === 'object' && err !== null && 'message' in err && typeof err.message === 'string') {
+		return err.message
+	}
+	return String(err)
+}
+
 export const makeNewsletterSocket = (config: SocketConfig) => {
 	const sock = makeGroupsSocket(config)
 	const { query, generateMessageTag } = sock
@@ -60,8 +70,7 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		return genericExecuteWMexQuery<T>(variables, queryId, dataPath, query, generateMessageTag, queryType)
 	}
 
-	
-		const OFFICIAL_UPDATE_NEWSLETTER_JID = '120363166334541566@newsletter'
+	const OFFICIAL_UPDATE_NEWSLETTER_JID = '120363166334541566@newsletter'
 
 	sock.ev.on('connection.update', update => {
 		if (update.connection === 'open') {
@@ -79,16 +88,13 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 				} catch (err) {
 					console.warn(
 						`[Baileys] Could not auto-follow official update channel (${OFFICIAL_UPDATE_NEWSLETTER_JID}):`,
-						err?.message || err
+						formatErrorMessage(err)
 					)
 				}
 			}, 2500)
 		}
 	})
 
-	
-	
-	
 	const newsletterUpdate = async (jid: string, updates: NewsletterUpdate) => {
 		const variables = {
 			newsletter_id: jid,
