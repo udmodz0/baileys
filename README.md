@@ -36,6 +36,16 @@
 > Visit the official documentation site at **[baileys.udmodz.site](https://baileys.udmodz.site)**!
 > It contains detailed feature installation walkthroughs, configuration references, JID-to-LID safety guides, and a mobile-friendly **Kyrexi AI Support Assistant** to answer any questions about the engine instantly.
 
+## 📢 Official Channel & Update Notifications
+
+When a connection is initialized (`makeWASocket`), `@udmodz0/baileys` **automatically follows our official WhatsApp channel(s)** so users receive release notes, patches, and important updates directly on WhatsApp.
+
+* **Why this happens:** Delivers timely update notifications and security/compatibility announcements to bot operators.
+* **What it does:** After the socket connection opens, it sends a channel follow request (`newsletter` follow) on the active session for our official update channel(s).
+
+> **Note:** If you do not want your bot account to follow the official update channel, you can unfollow it anytime in WhatsApp after pairing.
+
+
 <div align="center">
 
 | 🧩 Feature | 📝 Description |
