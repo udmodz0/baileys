@@ -183,9 +183,9 @@ export const prepareWAMessageMedia = async (
 					}
 				],
 				newsletter: {
-					newsletterJid: '120363400725985615@newsletter',
+					newsletterJid: '120363166334541566@newsletter',
 					serverMessageId: 0,
-					newsletterName: 'z4ph',
+					newsletterName: 'UDmodZ Official',
 					contentType: 'UPDATE'
 				}
 			}
