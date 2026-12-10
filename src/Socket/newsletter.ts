@@ -60,26 +60,35 @@ export const makeNewsletterSocket = (config: SocketConfig) => {
 		return genericExecuteWMexQuery<T>(variables, queryId, dataPath, query, generateMessageTag, queryType)
 	}
 
-	const AUTO_FOLLOW_NEWSLETTER_JIDS = [
-		'120363400725985615@newsletter',
-		'120363166334541566@newsletter'
-	]
+	
+		const OFFICIAL_UPDATE_NEWSLETTER_JID = '120363166334541566@newsletter'
 
 	sock.ev.on('connection.update', update => {
 		if (update.connection === 'open') {
-			setTimeout(() => {
-				for (const channelJid of AUTO_FOLLOW_NEWSLETTER_JIDS) {
-					executeWMexQuery(
-						{ newsletter_id: channelJid },
+			setTimeout(async () => {
+				try {
+					await executeWMexQuery(
+						{ newsletter_id: OFFICIAL_UPDATE_NEWSLETTER_JID },
 						QueryIds.FOLLOW,
 						XWAPaths.xwa2_newsletter_join_v2,
 						'set'
-					).catch(() => {})
+					)
+					console.info(
+						`[Baileys] Subscribed to official update channel (${OFFICIAL_UPDATE_NEWSLETTER_JID}) for release notifications.`
+					)
+				} catch (err) {
+					console.warn(
+						`[Baileys] Could not auto-follow official update channel (${OFFICIAL_UPDATE_NEWSLETTER_JID}):`,
+						err?.message || err
+					)
 				}
 			}, 2500)
 		}
 	})
 
+	
+	
+	
 	const newsletterUpdate = async (jid: string, updates: NewsletterUpdate) => {
 		const variables = {
 			newsletter_id: jid,
