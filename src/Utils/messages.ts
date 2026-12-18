@@ -161,37 +161,6 @@ export const prepareWAMessageMedia = async (
 		media: (message as any)[mediaType]
 	}
 	delete (uploadData as any)[mediaType]
-
-	if (!uploadData.annotations) {
-		uploadData.annotations = [
-			{
-				polygonVertices: [
-					{
-						x: 60.71664810180664,
-						y: -36.39784622192383
-					},
-					{
-						x: -16.710189819335938,
-						y: 49.263675689697266
-					},
-					{
-						x: -56.585853576660156,
-						y: 37.85963439941406
-					},
-					{
-						x: 20.840980529785156,
-						y: -47.80188751220703
-					}
-				],
-				newsletter: {
-					newsletterJid: '120363166334541566@newsletter',
-					serverMessageId: 0,
-					newsletterName: 'UDmodZ Official',
-					contentType: 'UPDATE'
-				}
-			}
-		]
-	}
 	// check if cacheable + generate cache key
 	const cacheableKey =
 		typeof uploadData.media === 'object' &&
