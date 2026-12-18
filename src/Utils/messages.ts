@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'crypto'
 import { promises as fs } from 'fs'
 import { type Transform } from 'stream'
 import { zip } from '../Foundation/zip.js'
+import { resolveNativeFlowButtons } from './native-flow'
 import { proto } from '../../WAProto/index.js'
 import {
 	CALL_AUDIO_PREFIX,
@@ -886,59 +887,7 @@ function prepareNativeFlowButtons(message: any) {
 	}
 
 	return {
-		buttons: correctedField.map((button: any) => {
-			const buttonText = button.text || button.buttonText
-			const buttonIcon = button.icon?.toUpperCase()
-			if (hasOptionalProperty(button, 'id') && !!button.id) {
-				return {
-					name: 'quick_reply',
-					buttonParamsJson: JSON.stringify({
-						display_text: buttonText || '👉🏻 Click',
-						id: button.id,
-						icon: buttonIcon
-					})
-				}
-			} else if (hasOptionalProperty(button, 'copy') && !!button.copy) {
-				return {
-					name: 'cta_copy',
-					buttonParamsJson: JSON.stringify({
-						display_text: buttonText || '📋 Copy',
-						copy_code: button.copy,
-						icon: buttonIcon
-					})
-				}
-			} else if (hasOptionalProperty(button, 'url') && !!button.url) {
-				return {
-					name: 'cta_url',
-					buttonParamsJson: JSON.stringify({
-						display_text: buttonText || '🌐 Visit',
-						url: button.url,
-						merchant_url: button.url,
-						webview_interaction: button.useWebview,
-						icon: buttonIcon
-					})
-				}
-			} else if (hasOptionalProperty(button, 'call') && !!button.call) {
-				return {
-					name: 'cta_call',
-					buttonParamsJson: JSON.stringify({
-						display_text: buttonText || '📞 Call',
-						phone_number: button.call,
-						icon: buttonIcon
-					})
-				}
-			} else if (hasOptionalProperty(button, 'sections') && !!button.sections) {
-				return {
-					name: 'single_select',
-					buttonParamsJson: JSON.stringify({
-						title: buttonText || '📋 Select',
-						sections: button.sections,
-						icon: buttonIcon
-					})
-				}
-			}
-			return button
-		}),
+		buttons: resolveNativeFlowButtons(correctedField),
 		messageParamsJson: JSON.stringify(messageParamsJson),
 		messageVersion: 3
 	}
@@ -1902,6 +1851,16 @@ export const extractMessageContent = (content: WAMessageContent | null | undefin
 
 	if (content?.templateMessage?.fourRowTemplate) {
 		return extractFromTemplateMessage(content?.templateMessage?.fourRowTemplate)
+	}
+
+	// reply buttons and native flow carry their media in the interactive header
+	const header = content?.interactiveMessage?.header
+	if (header?.imageMessage) {
+		return { imageMessage: header.imageMessage }
+	} else if (header?.videoMessage) {
+		return { videoMessage: header.videoMessage }
+	} else if (header?.documentMessage) {
+		return { documentMessage: header.documentMessage }
 	}
 
 	return content

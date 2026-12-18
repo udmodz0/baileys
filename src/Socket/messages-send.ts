@@ -1,5 +1,6 @@
 import NodeCache from '../Foundation/cache.js'
 import { Boom } from '../Foundation/boom.js'
+import { AIRich } from '../Utils/MessageBuilder.js'
 import crypto, { randomBytes } from 'crypto'
 import { proto } from '../../WAProto/index.js'
 import { AssociationType } from '../Types/Message.js'
@@ -1433,6 +1434,46 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 		getPatchMessageBeforeSending: () => currentPatchMessageBeforeSending,
 		setPatchMessageBeforeSending: (fn: typeof currentPatchMessageBeforeSending) => { currentPatchMessageBeforeSending = fn },
 		sendHTML,
+		aiRich: () => new AIRich(sock as any),
+		airich: () => new AIRich(sock as any),
+		sendRichMessage: (jid: string, data: any, quoted?: WAMessage, opts: any = {}) =>
+			(sock as any).sendMessage(jid, { aiRich: data }, { ...(quoted ? { quoted } : {}), ...opts }),
+		sendCodeBlock: (jid: string, code: string, quoted?: WAMessage, opts: any = {}) =>
+			(sock as any).sendMessage(
+				jid,
+				{ aiRich: { code, language: opts.language ?? 'javascript', title: opts.title } },
+				quoted ? { quoted } : {}
+			),
+		sendTable: (jid: string, title: string, headers: string[], rows: string[][], quoted?: WAMessage) =>
+			(sock as any).sendMessage(jid, { aiRich: { title, table: [headers, ...rows] } }, quoted ? { quoted } : {}),
+		sendList: (jid: string, title: string, items: string[][], quoted?: WAMessage) =>
+			(sock as any).sendMessage(jid, { aiRich: { title, table: [['Key', 'Value'], ...items] } }, quoted ? { quoted } : {}),
+		sendLink: (jid: string, text: string, links: string[], quoted?: WAMessage) =>
+			(sock as any).sendMessage(
+				jid,
+				{ aiRich: { text, sources: links.map(url => ({ url, title: url })) } },
+				quoted ? { quoted } : {}
+			),
+		sendBotPromptSuggestions: (jid: string, content: { text?: string; suggestions?: string[] } = {}, options: any = {}) => {
+			const r = new AIRich(sock as any)
+			if (content.text) r.addText(content.text)
+			if (content.suggestions?.length) r.addSuggest(content.suggestions)
+			return r.send(jid, options)
+		},
+		captureAiRich: (msg: any) => {
+			const rich = msg?.botForwardedMessage?.message?.richResponseMessage ?? msg?.richResponseMessage
+			if (!rich?.unifiedResponse?.data) return null
+			return {
+				submessages: rich.submessages ?? [],
+				sections: JSON.parse(
+					Buffer.isBuffer(rich.unifiedResponse.data)
+						? rich.unifiedResponse.data.toString()
+						: Buffer.from(rich.unifiedResponse.data, 'base64').toString()
+				),
+				contextInfo: rich.contextInfo ?? {},
+				messageType: rich.messageType ?? 1
+			}
+		},
 		async sendChannelStatus(jid: string, content: any, options?: any) {
 			let innerMsg: any = {}
 			if (typeof content === 'string') {
@@ -1498,8 +1539,12 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 									})
 								}
 
+								if (!media.directPath) {
+									throw new Boom('Media re-upload returned no directPath', { data: media, statusCode: 502 })
+								}
+
 								content.directPath = media.directPath
-								content.url = getUrlFromDirectPath(content.directPath!, mediaHost)
+								content.url = getUrlFromDirectPath(content.directPath, mediaHost)
 
 								logger.debug({ directPath: media.directPath, key: result.key }, 'media update successful')
 							} catch (err: any) {
@@ -1606,6 +1651,18 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 					await new Promise(r => setTimeout(r, delayMs))
 				}
 				return fullMsg
+			}
+
+			// Normalize airich / richResponse / AIRich / richMessage aliases to aiRich
+			if (typeof content === 'object' && content && !('aiRich' in content)) {
+				const rawAiRich =
+					(content as any).airich ??
+					(content as any).richResponse ??
+					(content as any).AIRich ??
+					(content as any).richMessage
+				if (rawAiRich) {
+					;(content as any).aiRich = rawAiRich
+				}
 			}
 
 			// Direct sendHTML routing when { html: "..." } is passed to sendMessage

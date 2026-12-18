@@ -162,6 +162,8 @@ export const INITIAL_PREKEY_COUNT = 812
 
 export const UPLOAD_TIMEOUT = 30000 // 30 seconds
 
+export const DEFAULT_CACHE_MAX_KEYS = 5000
+
 export const TimeMs = {
 	Minute: 60 * 1000,
 	Hour: 60 * 60 * 1000,

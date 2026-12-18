@@ -1,6 +1,6 @@
 {
-    "name": "@udmodz0/baileys",
-    "version": "7.0.4",
+    "name": "udclient",
+    "version": "7.0.5",
     "type": "module",
     "description": "WhatsApp Baileys mod Powered by UDMODZ",
     "repository": {
@@ -21,6 +21,15 @@
     ],
     "main": "lib/index.js",
     "types": "lib/index.d.ts",
+    "exports": {
+        ".": {
+            "types": "./lib/index.d.ts",
+            "import": "./lib/index.js",
+            "require": "./lib/index.js",
+            "default": "./lib/index.js"
+        },
+        "./package.json": "./package.json"
+    },
     "files": [
         "lib/**/*",
         "WAProto/**/*",

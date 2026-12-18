@@ -29,7 +29,7 @@
 
 ## <img src="https://media.giphy.com/media/iY8CRBdQXODJSCERIr/giphy.gif" width="30"/> &nbsp;About
 
-> **Baileys (UDMODZ Edition)** is a lightweight, high-performance WhatsApp Web API library (published as `@udmodz0/baileys`). It implements the complete WhatsApp Web socket protocol and enables developers to build custom and powerful WhatsApp bots via Node.js limitlessly. Both authentication types (Pairing Code and QR Code) are natively supported.
+> **Baileys (UDMODZ Edition)** is a **zero-runtime-dependency**, high-performance WhatsApp Web & Android-compatible API library (published as `@udmodz0/baileys`). It supports both **ESM (`import`)** and **CommonJS (`require`)**, `sock.aiRich()` / `sock.airich()`, all native flow button types, built-in O(1) `CommandEngine`, VoIP, Channels/Newsletters,  modern/scheduled/payment/status-sticker utilities, and WhiskeySockets `7.2.4` fixes. Both Pairing Code and QR Code authentication are natively supported.
 
 > [!IMPORTANT]
 > **📖 Official Documentation & AI Assistant Website**:
